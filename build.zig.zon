@@ -1,0 +1,12 @@
+.{
+    .name = .zyringe,
+    .version = "0.0.0",
+    .fingerprint = 0x694889a90482c6bb,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
