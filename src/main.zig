@@ -3,6 +3,8 @@ const builtin = @import("builtin");
 
 const RTLD_NEXT: ?*anyopaque = @ptrFromInt(std.math.maxInt(usize));
 const RTLD_DEEPBIND: c_int = 0x8;
+const PRESS = 1;
+const KEY_F1 = 290;
 
 const DlsymFn = *const fn (?*anyopaque, [*:0]const u8) callconv(.c) ?*anyopaque;
 const DlopenFn = *const fn (?[*:0]const u8, c_int) callconv(.c) ?*anyopaque;
@@ -197,6 +199,7 @@ var quad_vao: gl.Uint = 0;
 var u_size: gl.Int = -1;
 var u_color: gl.Int = -1;
 var init_state: InitState = .pending;
+var show_quad = true;
 
 const hooks = .{
     .{ "glfwSwapBuffers", &real_swap, &swapBuffers },
@@ -354,7 +357,7 @@ fn initRender() void {
 
 fn swapBuffers(win: ?*anyopaque) callconv(.c) void {
     if (init_state == .pending) initRender();
-    if (init_state == .ready) {
+    if (init_state == .ready and show_quad) {
         var w: c_int = 0;
         var h: c_int = 0;
         if (real_get_fb_size) |f| f(win, &w, &h);
@@ -371,6 +374,10 @@ fn setKeyCallback(win: ?*anyopaque, cb: ?KeyCb) callconv(.c) ?KeyCb {
 }
 
 fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
+    if (key == KEY_F1) {
+        if (action == PRESS) show_quad = !show_quad;
+        return;
+    }
     if (game_key_cb) |cb| cb(win, key, scancode, action, mods);
 }
 
