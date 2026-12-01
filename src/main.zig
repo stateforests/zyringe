@@ -179,6 +179,8 @@ const State = struct {
 };
 
 const InitState = enum { pending, ready, failed };
+const KeyCb = *const fn (?*anyopaque, c_int, c_int, c_int, c_int) callconv(.c) void;
+const SetKeyCbFn = *const fn (?*anyopaque, ?KeyCb) callconv(.c) ?KeyCb;
 
 extern "c" fn dlvsym(handle: ?*anyopaque, name: [*:0]const u8, version: [*:0]const u8) ?*anyopaque;
 
@@ -186,6 +188,9 @@ var real_dlsym: ?DlsymFn = null;
 var real_swap: ?SwapFn = null;
 var real_get_proc: ?gl.GetProcFn = null;
 var real_get_fb_size: ?SizeFn = null;
+var real_set_key_cb: ?SetKeyCbFn = null;
+
+var game_key_cb: ?KeyCb = null;
 
 var program: gl.Uint = 0;
 var quad_vao: gl.Uint = 0;
@@ -197,6 +202,7 @@ const hooks = .{
     .{ "glfwSwapBuffers", &real_swap, &swapBuffers },
     .{ "glfwGetProcAddress", &real_get_proc, null },
     .{ "glfwGetFramebufferSize", &real_get_fb_size, null },
+    .{ "glfwSetKeyCallback", &real_set_key_cb, &setKeyCallback },
 };
 
 fn log(comptime fmt: []const u8, args: anytype) void {
@@ -355,6 +361,17 @@ fn swapBuffers(win: ?*anyopaque) callconv(.c) void {
         drawQuad(w, h);
     }
     if (@atomicLoad(?SwapFn, &real_swap, .acquire)) |swap| swap(win);
+}
+
+fn setKeyCallback(win: ?*anyopaque, cb: ?KeyCb) callconv(.c) ?KeyCb {
+    const prev = game_key_cb;
+    game_key_cb = cb;
+    if (real_set_key_cb) |f| _ = f(win, if (cb != null) &keyCallback else null);
+    return prev;
+}
+
+fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
+    if (game_key_cb) |cb| cb(win, key, scancode, action, mods);
 }
 
 // 1.16 and older use a compatibility layer of sorts?
