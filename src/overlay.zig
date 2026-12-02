@@ -1,8 +1,16 @@
+const std = @import("std");
 const gl = @import("gl.zig");
 const log = @import("main.zig").log;
 
 pub const Rect = struct { x: gl.Int, y: gl.Int, w: gl.Int, h: gl.Int };
 pub const Capture = struct { tex: gl.Uint, w: gl.Int, h: gl.Int };
+
+const Image = struct {
+    tex: gl.Uint,
+    w: gl.Int,
+    h: gl.Int,
+    at: Rect,
+};
 
 const Mirror = struct {
     from: Rect,
@@ -19,6 +27,12 @@ const Shader = struct {
     u_tex: gl.Int,
 };
 
+extern fn stbi_load(path: [*:0]const u8, x: *c_int, y: *c_int, comp: *c_int, req_comp: c_int) ?[*]u8;
+extern fn stbi_image_free(data: ?*anyopaque) void;
+extern fn stbi_failure_reason() ?[*:0]const u8;
+extern fn stbi_set_flip_vertically_on_load(flag: c_int) void;
+
+var images: [image_paths.len]?Image = @splat(null);
 var shader: ?Shader = null;
 
 const mirrors = [_]Mirror{
@@ -30,11 +44,16 @@ const mirrors = [_]Mirror{
     },
 };
 
+const image_paths = [_]struct { path: []const u8, at: Rect }{
+    .{ .path = ".config/zyringe/test.png", .at = .{ .x = 30, .y = 30, .w = 100, .h = 100 } },
+};
+
 pub fn init() void {
     shader = shaderCreate() catch |err| {
         log("overlay disabled: {s}", .{@errorName(err)});
         return;
     };
+    for (image_paths, &images) |spec, *img| img.* = imageLoad(spec.path, spec.at);
 }
 
 pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
@@ -52,6 +71,14 @@ pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
 
     gl.disable(gl.BLEND);
     if (capture) |c| for (mirrors) |m| mirrorRender(m, c);
+
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    for (images) |maybe_img| if (maybe_img) |img| imageRender(img);
+}
+
+fn imageRender(img: Image) void {
+    rectDraw(img.tex, img.w, img.h, .{ .x = 0, .y = 0, .w = img.w, .h = img.h }, img.at);
 }
 
 fn mirrorRender(m: Mirror, capture: Capture) void {
@@ -79,6 +106,41 @@ fn rectDraw(tex: gl.Uint, tex_w: gl.Int, tex_h: gl.Int, from: Rect, to: Rect) vo
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.bufferData(gl.ARRAY_BUFFER, @sizeOf(@TypeOf(verts)), &verts, gl.STREAM_DRAW);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+fn imageLoad(rel_path: []const u8, at: Rect) ?Image {
+    const home = std.mem.span(std.c.getenv("HOME") orelse return null);
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = std.mem.printSentinel(&buf, "{s}/{s}", .{ home, rel_path }, 0) catch return null;
+
+    var w: c_int = 0;
+    var h: c_int = 0;
+    var comp: c_int = 0;
+    // gl textures start on bottom row
+    stbi_set_flip_vertically_on_load(1);
+    const pixels = stbi_load(path, &w, &h, &comp, 4) orelse {
+        const reason = if (stbi_failure_reason()) |r| std.mem.span(r) else "unknown";
+        log("can't load image {s}: {s}", .{ path, reason });
+        return null;
+    };
+    defer stbi_image_free(pixels);
+
+    // unpack settings r never cleaned
+    const unpack = [_]gl.Enum{ gl.UNPACK_ROW_LENGTH, gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_ALIGNMENT };
+    var saved: [unpack.len]gl.Int = undefined;
+    for (unpack, &saved) |pname, *v| v.* = gl.getInt(pname);
+    defer for (unpack, saved) |pname, v| gl.pixelStorei(pname, v);
+    for (unpack) |pname| gl.pixelStorei(pname, if (pname == gl.UNPACK_ALIGNMENT) 4 else 0);
+
+    const saved_tex = gl.getUint(gl.TEXTURE_BINDING_2D);
+    defer gl.bindTexture(gl.TEXTURE_2D, saved_tex);
+
+    const tex = gl.create(gl.genTextures);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    return .{ .tex = tex, .w = w, .h = h, .at = at };
 }
 
 fn shaderCreate() !Shader {
