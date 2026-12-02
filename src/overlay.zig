@@ -2,6 +2,7 @@ const std = @import("std");
 const gl = @import("gl.zig");
 const log = @import("main.zig").log;
 
+const max_keys = 8;
 const font_cols = 16;
 const font_w = font_cols * 8;
 const font_h = 128 / font_cols * 8;
@@ -24,11 +25,15 @@ const Text = struct {
     color: [4]f32,
 };
 
+const Key = struct { match: [4]f32, color: [4]f32 };
+
 const Mirror = struct {
     from: Rect,
     to: Rect,
     res_w: gl.Int,
     res_h: gl.Int,
+    keys: []const Key = &.{},
+    tolerance: f32 = 0.01,
 };
 
 const Shader = struct {
@@ -38,6 +43,10 @@ const Shader = struct {
     u_size: gl.Int,
     u_tex: gl.Int,
     u_color: gl.Int,
+    u_key_count: gl.Int,
+    u_key_match: gl.Int,
+    u_key_color: gl.Int,
+    u_tolerance: gl.Int,
 };
 
 extern fn stbi_load(path: [*:0]const u8, x: *c_int, y: *c_int, comp: *c_int, req_comp: c_int) ?[*]u8;
@@ -56,6 +65,17 @@ const mirrors = [_]Mirror{
         .to = .{ .x = 30, .y = 340, .w = 700, .h = 400 },
         .res_w = 384,
         .res_h = 16384,
+    },
+    .{
+        .from = .{ .x = 44, .y = 15964, .w = 340, .h = 200 },
+        .to = .{ .x = 1180, .y = 340, .w = 680, .h = 400 },
+        .res_w = 384,
+        .res_h = 16384,
+        .keys = &.{
+            .{ .match = hex("#e446c4"), .color = hex("#e446c4") },
+            .{ .match = hex("#ec6e4e"), .color = hex("#ec6e4e") },
+            .{ .match = hex("#46ce66"), .color = hex("#46ce66") },
+        },
     },
 };
 
@@ -87,6 +107,8 @@ pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
     gl.uniform2f(s.u_size, @floatFromInt(win_w), @floatFromInt(win_h));
     gl.uniform1i(s.u_tex, 0);
     gl.uniform4f(s.u_color, 1, 1, 1, 1);
+    gl.uniform1i(s.u_key_count, 0);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(s.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, s.vbo);
@@ -95,9 +117,16 @@ pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
     if (capture) |c| for (mirrors) |m| mirrorRender(m, c);
 
     gl.enable(gl.BLEND);
-    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     for (images) |maybe_img| if (maybe_img) |img| imageRender(img);
     for (texts) |t| textRender(t);
+}
+
+fn hex(comptime str: []const u8) [4]f32 {
+    const v = std.fmt.parseInt(u32, str[1..], 16) catch @compileError("bad color " ++ str);
+    const rgba = if (str.len == 7) v << 8 | 0xff else v;
+    var out: [4]f32 = undefined;
+    for (&out, 0..) |*c, i| c.* = @as(f32, @floatFromInt(rgba >> @intCast(24 - 8 * i) & 0xff)) / 255;
+    return out;
 }
 
 fn imageRender(img: Image) void {
@@ -141,7 +170,26 @@ fn glyphsDraw(glyphs: []const [6][4]f32) void {
 
 fn mirrorRender(m: Mirror, capture: Capture) void {
     if (m.res_w != capture.w or m.res_h != capture.h) return;
+    if (m.keys.len == 0) return rectDraw(capture.tex, capture.w, capture.h, m.from, m.to);
+
+    const keys = m.keys[0..@min(m.keys.len, max_keys)];
+    var match: [max_keys][3]f32 = undefined;
+    var color: [max_keys][4]f32 = undefined;
+    for (keys, match[0..keys.len], color[0..keys.len]) |k, *mt, *c| {
+        mt.* = k.match[0..3].*;
+        c.* = k.color;
+    }
+
+    const s = shader.?;
+    const n: gl.Int = @intCast(keys.len);
+    gl.uniform1i(s.u_key_count, n);
+    gl.uniform3fv(s.u_key_match, n, @ptrCast(&match));
+    gl.uniform4fv(s.u_key_color, n, @ptrCast(&color));
+    gl.uniform1f(s.u_tolerance, m.tolerance);
+    gl.enable(gl.BLEND);
     rectDraw(capture.tex, capture.w, capture.h, m.from, m.to);
+    gl.disable(gl.BLEND);
+    gl.uniform1i(s.u_key_count, 0);
 }
 
 fn quad(tex_w: gl.Int, tex_h: gl.Int, from: Rect, to: Rect) [4][4]f32 {
@@ -247,6 +295,10 @@ fn shaderCreate() !Shader {
         .u_size = gl.getUniformLocation(program, "size"),
         .u_tex = gl.getUniformLocation(program, "tex"),
         .u_color = gl.getUniformLocation(program, "color"),
+        .u_key_count = gl.getUniformLocation(program, "key_count"),
+        .u_key_match = gl.getUniformLocation(program, "key_match"),
+        .u_key_color = gl.getUniformLocation(program, "key_color"),
+        .u_tolerance = gl.getUniformLocation(program, "tolerance"),
     };
     gl.bindVertexArray(s.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, s.vbo);
@@ -274,8 +326,27 @@ const fs_legacy =
     \\#version 120
     \\uniform sampler2D tex;
     \\uniform vec4 color;
+    \\uniform int key_count;
+    \\uniform vec3 key_match[8];
+    \\uniform vec4 key_color[8];
+    \\uniform float tolerance;
     \\varying vec2 f_uv;
-    \\void main() { gl_FragColor = texture2D(tex, f_uv) * color; }
+    \\void main() {
+    \\    vec4 c = texture2D(tex, f_uv);
+    \\    if (key_count == 0) {
+    \\        gl_FragColor = c * color;
+    \\        return;
+    \\    }
+    \\    gl_FragColor = vec4(0.0);
+    \\    for (int i = 0; i < 8; i++) {
+    \\        if (i >= key_count) break;
+    \\        vec3 d = abs(c.rgb - key_match[i]);
+    \\        if (max(max(d.r, d.g), d.b) <= tolerance) {
+    \\            gl_FragColor = key_color[i];
+    \\            break;
+    \\        }
+    \\    }
+    \\}
 ;
 
 const vs_core =
@@ -294,7 +365,25 @@ const fs_core =
     \\#version 150
     \\uniform sampler2D tex;
     \\uniform vec4 color;
+    \\uniform int key_count;
+    \\uniform vec3 key_match[8];
+    \\uniform vec4 key_color[8];
+    \\uniform float tolerance;
     \\in vec2 f_uv;
     \\out vec4 frag;
-    \\void main() { frag = texture(tex, f_uv) * color; }
+    \\void main() {
+    \\    vec4 c = texture(tex, f_uv);
+    \\    if (key_count == 0) {
+    \\        frag = c * color;
+    \\        return;
+    \\    }
+    \\    frag = vec4(0.0);
+    \\    for (int i = 0; i < key_count; i++) {
+    \\        vec3 d = abs(c.rgb - key_match[i]);
+    \\        if (max(max(d.r, d.g), d.b) <= tolerance) {
+    \\            frag = key_color[i];
+    \\            break;
+    \\        }
+    \\    }
+    \\}
 ;
