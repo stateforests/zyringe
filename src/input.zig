@@ -1,9 +1,8 @@
+const std = @import("std");
 const window = @import("window.zig");
+const config = @import("config.zig");
 
 const PRESS = 1;
-const KEY_F1 = 290;
-const KEY_F2 = 291;
-const KEY_F4 = 293;
 const CURSOR = 0x00033001;
 const CURSOR_DISABLED = 0x00034003;
 
@@ -14,7 +13,7 @@ pub const SetCursorFn = *const fn (?*anyopaque, f64, f64) callconv(.c) void;
 pub const CursorCb = *const fn (?*anyopaque, f64, f64) callconv(.c) void;
 pub const SetCursorCbFn = *const fn (?*anyopaque, ?CursorCb) callconv(.c) ?CursorCb;
 pub const InputModeFn = *const fn (?*anyopaque, c_int, c_int) callconv(.c) void;
-const ResBind = struct { key: c_int, w: c_int, h: c_int };
+pub const Resolution = struct { key: c_int, w: c_int, h: c_int };
 
 pub var real_set_key_cb: ?SetKeyCbFn = null;
 pub var real_get_cursor_pos: ?CursorFn = null;
@@ -27,11 +26,31 @@ var game_cursor_cb: ?CursorCb = null;
 
 var cursor_disabled = false;
 
-const res_binds = [_]ResBind{
-    .{ .key = KEY_F1, .w = 340, .h = 1080 },
-    .{ .key = KEY_F2, .w = 1920, .h = 300 },
-    .{ .key = KEY_F4, .w = 384, .h = 16384 },
+const key_names = [_]struct { []const u8, c_int }{
+    .{ "Space", 32 },       .{ "Apostrophe", 39 },   .{ "Comma", 44 },        .{ "Minus", 45 },
+    .{ "Period", 46 },      .{ "Slash", 47 },        .{ "Semicolon", 59 },    .{ "Equal", 61 },
+    .{ "LeftBracket", 91 }, .{ "Backslash", 92 },    .{ "RightBracket", 93 }, .{ "Grave", 96 },
+    .{ "Escape", 256 },     .{ "Enter", 257 },       .{ "Tab", 258 },         .{ "Backspace", 259 },
+    .{ "Insert", 260 },     .{ "Delete", 261 },      .{ "Right", 262 },       .{ "Left", 263 },
+    .{ "Down", 264 },       .{ "Up", 265 },          .{ "PageUp", 266 },      .{ "PageDown", 267 },
+    .{ "Home", 268 },       .{ "End", 269 },         .{ "CapsLock", 280 },    .{ "ScrollLock", 281 },
+    .{ "NumLock", 282 },    .{ "PrintScreen", 283 }, .{ "Pause", 284 },       .{ "KpDecimal", 330 },
+    .{ "KpDivide", 331 },   .{ "KpMultiply", 332 },  .{ "KpSubtract", 333 },  .{ "KpAdd", 334 },
+    .{ "KpEnter", 335 },    .{ "KpEqual", 336 },     .{ "LeftShift", 340 },   .{ "LeftCtrl", 341 },
+    .{ "LeftAlt", 342 },    .{ "LeftSuper", 343 },   .{ "RightShift", 344 },  .{ "RightCtrl", 345 },
+    .{ "RightAlt", 346 },   .{ "RightSuper", 347 },  .{ "Menu", 348 },
 };
+
+pub fn keyFromName(name: []const u8) ?c_int {
+    if (name.len == 1 and std.ascii.isAlphanumeric(name[0])) return std.ascii.toUpper(name[0]);
+    if (name.len == 3 and std.ascii.eqlIgnoreCase(name[0..2], "Kp") and std.ascii.isDigit(name[2])) return 320 + @as(c_int, name[2] - '0');
+    if (name.len >= 2 and (name[0] == 'F' or name[0] == 'f')) {
+        const n = std.fmt.parseInt(c_int, name[1..], 10) catch 0;
+        if (n >= 1 and n <= 25) return 289 + n;
+    }
+    for (key_names) |k| if (std.ascii.eqlIgnoreCase(k[0], name)) return k[1];
+    return null;
+}
 
 pub fn setKeyCallback(win: ?*anyopaque, cb: ?KeyCb) callconv(.c) ?KeyCb {
     const prev = game_key_cb;
@@ -66,9 +85,9 @@ pub fn setInputMode(win: ?*anyopaque, mode: c_int, value: c_int) callconv(.c) vo
 }
 
 fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
-    for (res_binds) |b| {
-        if (b.key != key) continue;
-        if (action == PRESS) window.toggleResolution(b.w, b.h);
+    for (config.current.resolutions) |r| {
+        if (r.key != key) continue;
+        if (action == PRESS) window.toggleResolution(r.w, r.h);
         return;
     }
     if (game_key_cb) |cb| cb(win, key, scancode, action, mods);

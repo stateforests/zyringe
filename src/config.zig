@@ -1,5 +1,6 @@
 const std = @import("std");
 const gl = @import("gl.zig");
+const input = @import("input.zig");
 const lua = @import("lua.zig");
 const overlay = @import("overlay.zig");
 const log = @import("main.zig").log;
@@ -8,6 +9,7 @@ pub const Config = struct {
     mirrors: []const overlay.Mirror = &.{},
     images: []const overlay.ImageSpec = &.{},
     texts: []const overlay.Text = &.{},
+    resolutions: []const input.Resolution = &.{},
 };
 
 const Error = error{ InvalidConfig, OutOfMemory };
@@ -150,6 +152,14 @@ const Parser = struct {
         };
     }
 
+    fn resolution(p: *Parser) Error!input.Resolution {
+        const key = input.keyFromName(try p.string("key")) orelse return p.fail("key", "unknown key, use names like \"F4\", \"J\" or \"LeftAlt\"");
+        const w = try p.int("w", null);
+        const h = try p.int("h", null);
+        if (w <= 0 or h <= 0) return p.fail("w", "w and h must be positive");
+        return .{ .key = key, .w = w, .h = h };
+    }
+
     fn resolvePath(p: *Parser, raw: []const u8) Error![:0]const u8 {
         if (std.mem.startsWith(u8, raw, "~/")) {
             const home = std.mem.span(std.c.getenv("HOME") orelse return p.fail("path", "can't expand ~ without HOME"));
@@ -186,7 +196,7 @@ pub fn load() void {
     if (arena) |a| a.deinit();
     arena = next;
     current = cfg;
-    log("config loaded: {d} mirrors, {d} images, {d} texts", .{ cfg.mirrors.len, cfg.images.len, cfg.texts.len });
+    log("config loaded: {d} mirrors, {d} images, {d} texts, {d} resolutions", .{ cfg.mirrors.len, cfg.images.len, cfg.texts.len, cfg.resolutions.len });
 }
 
 fn configDir(buf: []u8) ?[]const u8 {
@@ -216,6 +226,7 @@ fn parse(gpa: std.mem.Allocator, dir: []const u8, path: [:0]const u8) Error!Conf
         .mirrors = try p.list(overlay.Mirror, "mirrors", Parser.mirror),
         .images = try p.list(overlay.ImageSpec, "images", Parser.image),
         .texts = try p.list(overlay.Text, "texts", Parser.text),
+        .resolutions = try p.list(input.Resolution, "resolutions", Parser.resolution),
     };
 }
 
