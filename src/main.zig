@@ -51,6 +51,20 @@ pub fn log(comptime fmt: []const u8, args: anytype) void {
     _ = std.c.write(2, &buf, w.end + 1);
 }
 
+pub export fn dlsym(handle: ?*anyopaque, name: [*:0]const u8) callconv(.c) ?*anyopaque {
+    const rd = getRealDlsym() orelse return null;
+    const ptr = rd(handle, name) orelse return null;
+    const n = std.mem.span(name);
+    return intercept(glfw_hooks, n, ptr) orelse intercept(gl_hooks, n, ptr) orelse ptr;
+}
+
+pub export fn dlopen(path: ?[*:0]const u8, flags: c_int) callconv(.c) ?*anyopaque {
+    const rd = getRealDlsym() orelse return null;
+    const real: DlopenFn = @ptrCast(@alignCast(rd(RTLD_NEXT, "dlopen") orelse return null));
+    // deepbind would allow libraries to skip hooks
+    return real(path, flags & ~RTLD_DEEPBIND);
+}
+
 fn init() callconv(.c) void {
     log("hello", .{});
 }
@@ -90,20 +104,6 @@ fn getRealDlsym() ?DlsymFn {
         return f;
     }
     return null;
-}
-
-export fn dlsym(handle: ?*anyopaque, name: [*:0]const u8) callconv(.c) ?*anyopaque {
-    const rd = getRealDlsym() orelse return null;
-    const ptr = rd(handle, name) orelse return null;
-    const n = std.mem.span(name);
-    return intercept(glfw_hooks, n, ptr) orelse intercept(gl_hooks, n, ptr) orelse ptr;
-}
-
-export fn dlopen(path: ?[*:0]const u8, flags: c_int) callconv(.c) ?*anyopaque {
-    const rd = getRealDlsym() orelse return null;
-    const real: DlopenFn = @ptrCast(@alignCast(rd(RTLD_NEXT, "dlopen") orelse return null));
-    // deepbind would allow libraries to skip hooks
-    return real(path, flags & ~RTLD_DEEPBIND);
 }
 
 fn initRender() void {

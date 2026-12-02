@@ -1,8 +1,9 @@
 const std = @import("std");
 const gl = @import("gl.zig");
 const log = @import("main.zig").log;
+const config = @import("config.zig");
 
-const max_keys = 8;
+pub const max_keys = 8;
 const font_cols = 16;
 const font_w = font_cols * 8;
 const font_h = 128 / font_cols * 8;
@@ -17,17 +18,19 @@ const Image = struct {
     at: Rect,
 };
 
-const Text = struct {
-    str: []const u8,
+pub const ImageSpec = struct { path: [:0]const u8, at: Rect };
+
+pub const Text = struct {
+    text: []const u8,
     x: gl.Int,
     y: gl.Int,
     size: gl.Int,
     color: [4]f32,
 };
 
-const Key = struct { match: [4]f32, color: [4]f32 };
+pub const Key = struct { match: [4]f32, color: [4]f32 };
 
-const Mirror = struct {
+pub const Mirror = struct {
     from: Rect,
     to: Rect,
     res_w: gl.Int,
@@ -55,45 +58,18 @@ extern fn stbi_failure_reason() ?[*:0]const u8;
 extern fn stbi_set_flip_vertically_on_load(flag: c_int) void;
 extern const font8x8_basic: [128][8]u8;
 
-var images: [image_paths.len]?Image = @splat(null);
+var images: []?Image = &.{};
 var shader: ?Shader = null;
 var font: gl.Uint = 0;
-
-const mirrors = [_]Mirror{
-    .{
-        .from = .{ .x = 162, .y = 7902, .w = 60, .h = 580 },
-        .to = .{ .x = 30, .y = 340, .w = 700, .h = 400 },
-        .res_w = 384,
-        .res_h = 16384,
-    },
-    .{
-        .from = .{ .x = 44, .y = 15964, .w = 340, .h = 200 },
-        .to = .{ .x = 1180, .y = 340, .w = 680, .h = 400 },
-        .res_w = 384,
-        .res_h = 16384,
-        .keys = &.{
-            .{ .match = hex("#e446c4"), .color = hex("#e446c4") },
-            .{ .match = hex("#ec6e4e"), .color = hex("#ec6e4e") },
-            .{ .match = hex("#46ce66"), .color = hex("#46ce66") },
-        },
-    },
-};
-
-const image_paths = [_]struct { path: []const u8, at: Rect }{
-    .{ .path = ".config/zyringe/test.png", .at = .{ .x = 30, .y = 30, .w = 100, .h = 100 } },
-};
-
-const texts = [_]Text{
-    .{ .str = "zyringe", .x = 30, .y = 150, .size = 24, .color = .{ 1, 1, 1, 1 } },
-    .{ .str = "the quick brown fox\njumps over the lazy dog", .x = 30, .y = 190, .size = 16, .color = .{ 1, 0.8, 0.2, 1 } },
-};
 
 pub fn init() void {
     shader = shaderCreate() catch |err| {
         log("overlay disabled: {s}", .{@errorName(err)});
         return;
     };
-    for (image_paths, &images) |spec, *img| img.* = imageLoad(spec.path, spec.at);
+    const specs = config.current.images;
+    images = std.heap.c_allocator.alloc(?Image, specs.len) catch &.{};
+    for (images, specs[0..images.len]) |*img, spec| img.* = imageLoad(spec);
     font = fontCreate();
 }
 
@@ -114,19 +90,11 @@ pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
     gl.bindBuffer(gl.ARRAY_BUFFER, s.vbo);
 
     gl.disable(gl.BLEND);
-    if (capture) |c| for (mirrors) |m| mirrorRender(m, c);
+    if (capture) |c| for (config.current.mirrors) |m| mirrorRender(m, c);
 
     gl.enable(gl.BLEND);
     for (images) |maybe_img| if (maybe_img) |img| imageRender(img);
-    for (texts) |t| textRender(t);
-}
-
-fn hex(comptime str: []const u8) [4]f32 {
-    const v = std.fmt.parseInt(u32, str[1..], 16) catch @compileError("bad color " ++ str);
-    const rgba = if (str.len == 7) v << 8 | 0xff else v;
-    var out: [4]f32 = undefined;
-    for (&out, 0..) |*c, i| c.* = @as(f32, @floatFromInt(rgba >> @intCast(24 - 8 * i) & 0xff)) / 255;
-    return out;
+    for (config.current.texts) |t| textRender(t);
 }
 
 fn imageRender(img: Image) void {
@@ -142,7 +110,7 @@ fn textRender(t: Text) void {
     var n: usize = 0;
     var x = t.x;
     var y = t.y;
-    for (t.str) |c| {
+    for (t.text) |c| {
         if (c == '\n') {
             x = t.x;
             y += t.size;
@@ -218,25 +186,21 @@ fn rectDraw(tex: gl.Uint, tex_w: gl.Int, tex_h: gl.Int, from: Rect, to: Rect) vo
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 
-fn imageLoad(rel_path: []const u8, at: Rect) ?Image {
-    const home = std.mem.span(std.c.getenv("HOME") orelse return null);
-    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const path = std.mem.printSentinel(&buf, "{s}/{s}", .{ home, rel_path }, 0) catch return null;
-
+fn imageLoad(spec: ImageSpec) ?Image {
     var w: c_int = 0;
     var h: c_int = 0;
     var comp: c_int = 0;
     // gl textures start on bottom row
     stbi_set_flip_vertically_on_load(1);
-    const pixels = stbi_load(path, &w, &h, &comp, 4) orelse {
+    const pixels = stbi_load(spec.path, &w, &h, &comp, 4) orelse {
         const reason = if (stbi_failure_reason()) |r| std.mem.span(r) else "unknown";
-        log("can't load image {s}: {s}", .{ path, reason });
+        log("can't load image {s}: {s}", .{ spec.path, reason });
         return null;
     };
     defer stbi_image_free(pixels);
 
     const tex = textureCreate(w, h, pixels, gl.LINEAR);
-    return .{ .tex = tex, .w = w, .h = h, .at = at };
+    return .{ .tex = tex, .w = w, .h = h, .at = spec.at };
 }
 
 fn fontCreate() gl.Uint {

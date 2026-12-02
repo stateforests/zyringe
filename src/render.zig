@@ -1,5 +1,6 @@
 const gl = @import("gl.zig");
 const overlay = @import("overlay.zig");
+const config = @import("config.zig");
 
 pub const InitState = enum { pending, ready, failed };
 
@@ -127,6 +128,7 @@ pub fn init(gp: gl.GetProcFn) !void {
     try gl.load(gp);
     // binds must reach real framebuffer 0
     if (real_bind_fb) |f| gl.bindFramebuffer = f;
+    config.load();
     overlay.init();
 }
 
