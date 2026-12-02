@@ -17,8 +17,8 @@ pub fn build(b: *std.Build) void {
         }),
     });
     lib.root_module.addIncludePath(b.path("vendor"));
-    lib.root_module.addCSourceFile(.{
-        .file = b.path("vendor/stb_image.c"),
+    lib.root_module.addCSourceFiles(.{
+        .files = &.{ "vendor/stb_image.c", "vendor/font8x8.c" },
         // hide local stb cuz mc ships its own through lwjgl
         .flags = &.{"-fvisibility=hidden"},
     });
