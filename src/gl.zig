@@ -23,7 +23,6 @@ pub const VIEWPORT = 0x0BA2;
 pub const CURRENT_PROGRAM = 0x8B8D;
 pub const ARRAY_BUFFER = 0x8892;
 pub const ARRAY_BUFFER_BINDING = 0x8894;
-pub const STATIC_DRAW = 0x88E4;
 pub const VERTEX_ARRAY_BINDING = 0x85B5;
 pub const DRAW_FRAMEBUFFER = 0x8CA9;
 pub const DRAW_FRAMEBUFFER_BINDING = 0x8CA6;
@@ -32,6 +31,28 @@ pub const FRAGMENT_SHADER = 0x8B30;
 pub const VERTEX_SHADER = 0x8B31;
 pub const COMPILE_STATUS = 0x8B81;
 pub const LINK_STATUS = 0x8B82;
+pub const COLOR_BUFFER_BIT = 0x4000;
+pub const NEAREST = 0x2600;
+pub const TEXTURE_2D = 0x0DE1;
+pub const TEXTURE_BINDING_2D = 0x8069;
+pub const TEXTURE_MIN_FILTER = 0x2801;
+pub const TEXTURE_MAG_FILTER = 0x2800;
+pub const RGBA = 0x1908;
+pub const RGBA8 = 0x8058;
+pub const UNSIGNED_BYTE = 0x1401;
+pub const MAX_TEXTURE_SIZE = 0x0D33;
+pub const MAX_RENDERBUFFER_SIZE = 0x84E8;
+pub const FRAMEBUFFER = 0x8D40;
+pub const READ_FRAMEBUFFER = 0x8CA8;
+pub const READ_FRAMEBUFFER_BINDING = 0x8CAA;
+pub const FRAMEBUFFER_COMPLETE = 0x8CD5;
+pub const COLOR_ATTACHMENT0 = 0x8CE0;
+pub const DEPTH_STENCIL_ATTACHMENT = 0x821A;
+pub const RENDERBUFFER = 0x8D41;
+pub const RENDERBUFFER_BINDING = 0x8CA7;
+pub const DEPTH24_STENCIL8 = 0x88F0;
+pub const COLOR_CLEAR_VALUE = 0x0C22;
+pub const COLOR_WRITEMASK = 0x0C23;
 
 pub const GetProcFn = *const fn ([*:0]const u8) callconv(.c) ?*anyopaque;
 
@@ -68,6 +89,26 @@ pub var vertexAttribPointer: *const fn (Uint, Int, Enum, u8, Int, ?*const anyopa
 pub var enableVertexAttribArray: *const fn (Uint) callconv(.c) void = undefined;
 pub var drawArrays: *const fn (Enum, Int, Int) callconv(.c) void = undefined;
 pub var bindFramebuffer: *const fn (Enum, Uint) callconv(.c) void = undefined;
+pub var genFramebuffers: *const fn (Int, [*]Uint) callconv(.c) void = undefined;
+pub var deleteFramebuffers: *const fn (Int, [*]const Uint) callconv(.c) void = undefined;
+pub var framebufferTexture2D: *const fn (Enum, Enum, Enum, Uint, Int) callconv(.c) void = undefined;
+pub var framebufferRenderbuffer: *const fn (Enum, Enum, Enum, Uint) callconv(.c) void = undefined;
+pub var checkFramebufferStatus: *const fn (Enum) callconv(.c) Enum = undefined;
+pub var blitFramebuffer: *const fn (Int, Int, Int, Int, Int, Int, Int, Int, Enum, Enum) callconv(.c) void = undefined;
+pub var genRenderbuffers: *const fn (Int, [*]Uint) callconv(.c) void = undefined;
+pub var deleteRenderbuffers: *const fn (Int, [*]const Uint) callconv(.c) void = undefined;
+pub var bindRenderbuffer: *const fn (Enum, Uint) callconv(.c) void = undefined;
+pub var renderbufferStorage: *const fn (Enum, Enum, Int, Int) callconv(.c) void = undefined;
+pub var genTextures: *const fn (Int, [*]Uint) callconv(.c) void = undefined;
+pub var deleteTextures: *const fn (Int, [*]const Uint) callconv(.c) void = undefined;
+pub var bindTexture: *const fn (Enum, Uint) callconv(.c) void = undefined;
+pub var texImage2D: *const fn (Enum, Int, Int, Int, Int, Int, Enum, Enum, ?*const anyopaque) callconv(.c) void = undefined;
+pub var texParameteri: *const fn (Enum, Enum, Int) callconv(.c) void = undefined;
+pub var clear: *const fn (Enum) callconv(.c) void = undefined;
+pub var clearColor: *const fn (f32, f32, f32, f32) callconv(.c) void = undefined;
+pub var colorMask: *const fn (u8, u8, u8, u8) callconv(.c) void = undefined;
+pub var getFloatv: *const fn (Enum, [*]f32) callconv(.c) void = undefined;
+pub var getBooleanv: *const fn (Enum, [*]u8) callconv(.c) void = undefined;
 
 pub fn load(gp: GetProcFn) error{MissingFunction}!void {
     const self = @This();
@@ -114,6 +155,11 @@ pub fn create(gen: *const fn (Int, [*]Uint) callconv(.c) void) Uint {
     var id: Uint = 0;
     gen(1, @ptrCast(&id));
     return id;
+}
+
+pub fn destroy(del: *const fn (Int, [*]const Uint) callconv(.c) void, id: *Uint) void {
+    if (id.* != 0) del(1, @ptrCast(id));
+    id.* = 0;
 }
 
 fn isFnPtr(comptime T: type) bool {
