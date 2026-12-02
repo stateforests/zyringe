@@ -2,21 +2,15 @@ const std = @import("std");
 const builtin = @import("builtin");
 const render = @import("render.zig");
 const window = @import("window.zig");
+const input = @import("input.zig");
 const GetProcFn = @import("gl.zig").GetProcFn;
 
 const RTLD_NEXT: ?*anyopaque = @ptrFromInt(std.math.maxInt(usize));
 const RTLD_DEEPBIND: c_int = 0x8;
-const PRESS = 1;
-const KEY_F1 = 290;
-const KEY_F2 = 291;
-const KEY_F4 = 293;
 
 const DlsymFn = *const fn (?*anyopaque, [*:0]const u8) callconv(.c) ?*anyopaque;
 const DlopenFn = *const fn (?[*:0]const u8, c_int) callconv(.c) ?*anyopaque;
 const SwapFn = *const fn (?*anyopaque) callconv(.c) void;
-const KeyCb = *const fn (?*anyopaque, c_int, c_int, c_int, c_int) callconv(.c) void;
-const SetKeyCbFn = *const fn (?*anyopaque, ?KeyCb) callconv(.c) ?KeyCb;
-const ResBind = struct { key: c_int, w: c_int, h: c_int };
 
 extern "c" fn dlvsym(handle: ?*anyopaque, name: [*:0]const u8, version: [*:0]const u8) ?*anyopaque;
 
@@ -26,9 +20,6 @@ var real_get_proc: ?GetProcFn = null;
 var real_glx_gpa: ?GetProcFn = null;
 var real_glx_gpa_arb: ?GetProcFn = null;
 var real_egl_gpa: ?GetProcFn = null;
-var real_set_key_cb: ?SetKeyCbFn = null;
-
-var game_key_cb: ?KeyCb = null;
 
 const glfw_hooks = .{
     .{ "glfwSwapBuffers", &real_swap, &swapBuffers },
@@ -36,7 +27,11 @@ const glfw_hooks = .{
     .{ "glXGetProcAddress", &real_glx_gpa, gpaHook(&real_glx_gpa) },
     .{ "glXGetProcAddressARB", &real_glx_gpa_arb, gpaHook(&real_glx_gpa_arb) },
     .{ "eglGetProcAddress", &real_egl_gpa, gpaHook(&real_egl_gpa) },
-    .{ "glfwSetKeyCallback", &real_set_key_cb, &setKeyCallback },
+    .{ "glfwSetKeyCallback", &input.real_set_key_cb, &input.setKeyCallback },
+    .{ "glfwSetCursorPosCallback", &input.real_set_cursor_cb, &input.setCursorPosCallback },
+    .{ "glfwGetCursorPos", &input.real_get_cursor_pos, &input.getCursorPos },
+    .{ "glfwSetCursorPos", &input.real_set_cursor_pos, &input.setCursorPos },
+    .{ "glfwSetInputMode", &input.real_set_input_mode, &input.setInputMode },
     .{ "glfwGetFramebufferSize", &window.real_get_fb_size, &window.getFramebufferSize },
     .{ "glfwGetWindowSize", &window.real_get_win_size, &window.getWindowSize },
     .{ "glfwSetFramebufferSizeCallback", &window.real_set_fb_cb, &window.setFramebufferSizeCallback },
@@ -46,12 +41,6 @@ const glfw_hooks = .{
 const gl_hooks = .{
     .{ "glBindFramebuffer", &render.real_bind_fb, &render.bindFramebufferHook },
     .{ "glBindFramebufferEXT", &render.real_bind_fb_ext, &render.bindFramebufferExtHook },
-};
-
-const res_binds = [_]ResBind{
-    .{ .key = KEY_F1, .w = 340, .h = 1080 },
-    .{ .key = KEY_F2, .w = 1920, .h = 300 },
-    .{ .key = KEY_F4, .w = 384, .h = 16384 },
 };
 
 pub fn log(comptime fmt: []const u8, args: anytype) void {
@@ -142,20 +131,4 @@ fn swapBuffers(win: ?*anyopaque) callconv(.c) void {
     if (@atomicLoad(?SwapFn, &real_swap, .acquire)) |swap| swap(win);
     // resize between frames
     if (ready) window.applyPending(win);
-}
-
-fn setKeyCallback(win: ?*anyopaque, cb: ?KeyCb) callconv(.c) ?KeyCb {
-    const prev = game_key_cb;
-    game_key_cb = cb;
-    if (real_set_key_cb) |f| _ = f(win, if (cb != null) &keyCallback else null);
-    return prev;
-}
-
-fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
-    for (res_binds) |b| {
-        if (b.key != key) continue;
-        if (action == PRESS) window.toggleResolution(b.w, b.h);
-        return;
-    }
-    if (game_key_cb) |cb| cb(win, key, scancode, action, mods);
 }

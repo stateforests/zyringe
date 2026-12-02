@@ -76,6 +76,16 @@ pub fn applyPending(window: ?*anyopaque) void {
     if (game_fb_cb) |cb| cb(window, fb.w, fb.h);
 }
 
+pub fn cursorOffset(window: ?*anyopaque) [2]f64 {
+    if (res == null) return .{ 0, 0 };
+    const real = realWinSize(window);
+    const game = gameWinSize(window);
+    return .{
+        @floatFromInt(@divTrunc(real.w - game.w, 2)),
+        @floatFromInt(@divTrunc(real.h - game.h, 2)),
+    };
+}
+
 fn query(f: ?SizeFn, window: ?*anyopaque) Size {
     var s: Size = .{};
     if (f) |get| get(window, &s.w, &s.h);
