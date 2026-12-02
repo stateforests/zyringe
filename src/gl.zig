@@ -4,6 +4,7 @@ const log = @import("main.zig").log;
 pub const Enum = c_uint;
 pub const Int = c_int;
 pub const Uint = c_uint;
+pub const TRIANGLES = 0x0004;
 pub const TRIANGLE_STRIP = 0x0005;
 pub const FLOAT = 0x1406;
 pub const VERSION = 0x1F02;

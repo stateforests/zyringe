@@ -2,6 +2,10 @@ const std = @import("std");
 const gl = @import("gl.zig");
 const log = @import("main.zig").log;
 
+const font_cols = 16;
+const font_w = font_cols * 8;
+const font_h = 128 / font_cols * 8;
+
 pub const Rect = struct { x: gl.Int, y: gl.Int, w: gl.Int, h: gl.Int };
 pub const Capture = struct { tex: gl.Uint, w: gl.Int, h: gl.Int };
 
@@ -10,6 +14,14 @@ const Image = struct {
     w: gl.Int,
     h: gl.Int,
     at: Rect,
+};
+
+const Text = struct {
+    str: []const u8,
+    x: gl.Int,
+    y: gl.Int,
+    size: gl.Int,
+    color: [4]f32,
 };
 
 const Mirror = struct {
@@ -25,15 +37,18 @@ const Shader = struct {
     vbo: gl.Uint,
     u_size: gl.Int,
     u_tex: gl.Int,
+    u_color: gl.Int,
 };
 
 extern fn stbi_load(path: [*:0]const u8, x: *c_int, y: *c_int, comp: *c_int, req_comp: c_int) ?[*]u8;
 extern fn stbi_image_free(data: ?*anyopaque) void;
 extern fn stbi_failure_reason() ?[*:0]const u8;
 extern fn stbi_set_flip_vertically_on_load(flag: c_int) void;
+extern const font8x8_basic: [128][8]u8;
 
 var images: [image_paths.len]?Image = @splat(null);
 var shader: ?Shader = null;
+var font: gl.Uint = 0;
 
 const mirrors = [_]Mirror{
     .{
@@ -48,12 +63,18 @@ const image_paths = [_]struct { path: []const u8, at: Rect }{
     .{ .path = ".config/zyringe/test.png", .at = .{ .x = 30, .y = 30, .w = 100, .h = 100 } },
 };
 
+const texts = [_]Text{
+    .{ .str = "zyringe", .x = 30, .y = 150, .size = 24, .color = .{ 1, 1, 1, 1 } },
+    .{ .str = "the quick brown fox\njumps over the lazy dog", .x = 30, .y = 190, .size = 16, .color = .{ 1, 0.8, 0.2, 1 } },
+};
+
 pub fn init() void {
     shader = shaderCreate() catch |err| {
         log("overlay disabled: {s}", .{@errorName(err)});
         return;
     };
     for (image_paths, &images) |spec, *img| img.* = imageLoad(spec.path, spec.at);
+    font = fontCreate();
 }
 
 pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
@@ -65,6 +86,7 @@ pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
     gl.useProgram(s.program);
     gl.uniform2f(s.u_size, @floatFromInt(win_w), @floatFromInt(win_h));
     gl.uniform1i(s.u_tex, 0);
+    gl.uniform4f(s.u_color, 1, 1, 1, 1);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(s.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, s.vbo);
@@ -75,10 +97,46 @@ pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     for (images) |maybe_img| if (maybe_img) |img| imageRender(img);
+    for (texts) |t| textRender(t);
 }
 
 fn imageRender(img: Image) void {
     rectDraw(img.tex, img.w, img.h, .{ .x = 0, .y = 0, .w = img.w, .h = img.h }, img.at);
+}
+
+fn textRender(t: Text) void {
+    gl.uniform4f(shader.?.u_color, t.color[0], t.color[1], t.color[2], t.color[3]);
+    defer gl.uniform4f(shader.?.u_color, 1, 1, 1, 1);
+    gl.bindTexture(gl.TEXTURE_2D, font);
+
+    var batch: [64][6][4]f32 = undefined;
+    var n: usize = 0;
+    var x = t.x;
+    var y = t.y;
+    for (t.str) |c| {
+        if (c == '\n') {
+            x = t.x;
+            y += t.size;
+            continue;
+        }
+        const g: gl.Int = if (c < 128) c else '?';
+        const glyph: Rect = .{ .x = @mod(g, font_cols) * 8, .y = @divTrunc(g, font_cols) * 8, .w = 8, .h = 8 };
+        const q = quad(font_w, font_h, glyph, .{ .x = x, .y = y, .w = t.size, .h = t.size });
+        batch[n] = .{ q[0], q[1], q[2], q[2], q[1], q[3] };
+        n += 1;
+        x += t.size;
+        if (n == batch.len) {
+            glyphsDraw(batch[0..n]);
+            n = 0;
+        }
+    }
+    glyphsDraw(batch[0..n]);
+}
+
+fn glyphsDraw(glyphs: []const [6][4]f32) void {
+    if (glyphs.len == 0) return;
+    gl.bufferData(gl.ARRAY_BUFFER, @intCast(@sizeOf([6][4]f32) * glyphs.len), glyphs.ptr, gl.STREAM_DRAW);
+    gl.drawArrays(gl.TRIANGLES, 0, @intCast(6 * glyphs.len));
 }
 
 fn mirrorRender(m: Mirror, capture: Capture) void {
@@ -86,7 +144,7 @@ fn mirrorRender(m: Mirror, capture: Capture) void {
     rectDraw(capture.tex, capture.w, capture.h, m.from, m.to);
 }
 
-fn rectDraw(tex: gl.Uint, tex_w: gl.Int, tex_h: gl.Int, from: Rect, to: Rect) void {
+fn quad(tex_w: gl.Int, tex_h: gl.Int, from: Rect, to: Rect) [4][4]f32 {
     const tw: f32 = @floatFromInt(tex_w);
     const th: f32 = @floatFromInt(tex_h);
     const x0: f32 = @floatFromInt(to.x);
@@ -97,12 +155,16 @@ fn rectDraw(tex: gl.Uint, tex_w: gl.Int, tex_h: gl.Int, from: Rect, to: Rect) vo
     const s1 = @as(f32, @floatFromInt(from.x + from.w)) / tw;
     const t0 = 1.0 - @as(f32, @floatFromInt(from.y)) / th;
     const t1 = 1.0 - @as(f32, @floatFromInt(from.y + from.h)) / th;
-    const verts = [_]f32{
-        x0, y0, s0, t0,
-        x1, y0, s1, t0,
-        x0, y1, s0, t1,
-        x1, y1, s1, t1,
+    return .{
+        .{ x0, y0, s0, t0 },
+        .{ x1, y0, s1, t0 },
+        .{ x0, y1, s0, t1 },
+        .{ x1, y1, s1, t1 },
     };
+}
+
+fn rectDraw(tex: gl.Uint, tex_w: gl.Int, tex_h: gl.Int, from: Rect, to: Rect) void {
+    const verts = quad(tex_w, tex_h, from, to);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.bufferData(gl.ARRAY_BUFFER, @sizeOf(@TypeOf(verts)), &verts, gl.STREAM_DRAW);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -125,6 +187,26 @@ fn imageLoad(rel_path: []const u8, at: Rect) ?Image {
     };
     defer stbi_image_free(pixels);
 
+    const tex = textureCreate(w, h, pixels, gl.LINEAR);
+    return .{ .tex = tex, .w = w, .h = h, .at = at };
+}
+
+fn fontCreate() gl.Uint {
+    var pixels: [font_h][font_w][4]u8 = undefined;
+    for (font8x8_basic, 0..) |glyph, g| {
+        for (glyph, 0..) |row, gy| {
+            for (0..8) |gx| {
+                const on = (row >> @intCast(gx)) & 1 == 1;
+                const px = (g % font_cols) * 8 + gx;
+                const py = font_h - 1 - ((g / font_cols) * 8 + gy);
+                pixels[py][px] = if (on) .{ 255, 255, 255, 255 } else .{ 255, 255, 255, 0 };
+            }
+        }
+    }
+    return textureCreate(font_w, font_h, &pixels, gl.NEAREST);
+}
+
+fn textureCreate(w: gl.Int, h: gl.Int, pixels: *const anyopaque, filter: gl.Int) gl.Uint {
     // unpack settings r never cleaned
     const unpack = [_]gl.Enum{ gl.UNPACK_ROW_LENGTH, gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_ALIGNMENT };
     var saved: [unpack.len]gl.Int = undefined;
@@ -137,10 +219,10 @@ fn imageLoad(rel_path: []const u8, at: Rect) ?Image {
 
     const tex = gl.create(gl.genTextures);
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-    return .{ .tex = tex, .w = w, .h = h, .at = at };
+    return tex;
 }
 
 fn shaderCreate() !Shader {
@@ -164,6 +246,7 @@ fn shaderCreate() !Shader {
         .vbo = gl.create(gl.genBuffers),
         .u_size = gl.getUniformLocation(program, "size"),
         .u_tex = gl.getUniformLocation(program, "tex"),
+        .u_color = gl.getUniformLocation(program, "color"),
     };
     gl.bindVertexArray(s.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, s.vbo);
@@ -190,8 +273,9 @@ const vs_legacy =
 const fs_legacy =
     \\#version 120
     \\uniform sampler2D tex;
+    \\uniform vec4 color;
     \\varying vec2 f_uv;
-    \\void main() { gl_FragColor = texture2D(tex, f_uv); }
+    \\void main() { gl_FragColor = texture2D(tex, f_uv) * color; }
 ;
 
 const vs_core =
@@ -209,7 +293,8 @@ const vs_core =
 const fs_core =
     \\#version 150
     \\uniform sampler2D tex;
+    \\uniform vec4 color;
     \\in vec2 f_uv;
     \\out vec4 frag;
-    \\void main() { frag = texture(tex, f_uv); }
+    \\void main() { frag = texture(tex, f_uv) * color; }
 ;
