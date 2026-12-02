@@ -12,7 +12,15 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            // note to self: never do ub checks in vendored c
+            .sanitize_c = .off,
         }),
+    });
+    lib.root_module.addIncludePath(b.path("vendor"));
+    lib.root_module.addCSourceFile(.{
+        .file = b.path("vendor/stb_image.c"),
+        // hide local stb cuz mc ships its own through lwjgl
+        .flags = &.{"-fvisibility=hidden"},
     });
     b.installArtifact(lib);
 }
