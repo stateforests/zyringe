@@ -23,6 +23,9 @@ pub const VIEWPORT = 0x0BA2;
 pub const CURRENT_PROGRAM = 0x8B8D;
 pub const ARRAY_BUFFER = 0x8892;
 pub const ARRAY_BUFFER_BINDING = 0x8894;
+pub const STREAM_DRAW = 0x88E0;
+pub const TEXTURE0 = 0x84C0;
+pub const ACTIVE_TEXTURE = 0x84E0;
 pub const VERTEX_ARRAY_BINDING = 0x85B5;
 pub const DRAW_FRAMEBUFFER = 0x8CA9;
 pub const DRAW_FRAMEBUFFER_BINDING = 0x8CA6;
@@ -78,6 +81,7 @@ pub var getProgramiv: *const fn (Uint, Enum, *Int) callconv(.c) void = undefined
 pub var getProgramInfoLog: *const fn (Uint, Int, ?*Int, [*]u8) callconv(.c) void = undefined;
 pub var useProgram: *const fn (Uint) callconv(.c) void = undefined;
 pub var getUniformLocation: *const fn (Uint, [*:0]const u8) callconv(.c) Int = undefined;
+pub var uniform1i: *const fn (Int, Int) callconv(.c) void = undefined;
 pub var uniform2f: *const fn (Int, f32, f32) callconv(.c) void = undefined;
 pub var uniform4f: *const fn (Int, f32, f32, f32, f32) callconv(.c) void = undefined;
 pub var genBuffers: *const fn (Int, [*]Uint) callconv(.c) void = undefined;
@@ -101,6 +105,7 @@ pub var bindRenderbuffer: *const fn (Enum, Uint) callconv(.c) void = undefined;
 pub var renderbufferStorage: *const fn (Enum, Enum, Int, Int) callconv(.c) void = undefined;
 pub var genTextures: *const fn (Int, [*]Uint) callconv(.c) void = undefined;
 pub var deleteTextures: *const fn (Int, [*]const Uint) callconv(.c) void = undefined;
+pub var activeTexture: *const fn (Enum) callconv(.c) void = undefined;
 pub var bindTexture: *const fn (Enum, Uint) callconv(.c) void = undefined;
 pub var texImage2D: *const fn (Enum, Int, Int, Int, Int, Int, Enum, Enum, ?*const anyopaque) callconv(.c) void = undefined;
 pub var texParameteri: *const fn (Enum, Enum, Int) callconv(.c) void = undefined;
@@ -162,7 +167,45 @@ pub fn destroy(del: *const fn (Int, [*]const Uint) callconv(.c) void, id: *Uint)
     id.* = 0;
 }
 
+pub fn compile(vs_src: [*:0]const u8, fs_src: [*:0]const u8, attribs: []const [*:0]const u8) !Uint {
+    const vs = try buildShader(VERTEX_SHADER, vs_src);
+    defer deleteShader(vs);
+    const fs = try buildShader(FRAGMENT_SHADER, fs_src);
+    defer deleteShader(fs);
+
+    const p = createProgram();
+    attachShader(p, vs);
+    attachShader(p, fs);
+    for (attribs, 0..) |name, i| bindAttribLocation(p, @intCast(i), name);
+    linkProgram(p);
+    var ok: Int = 0;
+    getProgramiv(p, LINK_STATUS, &ok);
+    if (ok != 0) return p;
+
+    var buf: [512]u8 = undefined;
+    var len: Int = 0;
+    getProgramInfoLog(p, buf.len, &len, &buf);
+    log("program link failed: {s}", .{buf[0..@intCast(len)]});
+    return error.ProgramLink;
+}
+
 fn isFnPtr(comptime T: type) bool {
     const info = @typeInfo(T);
     return info == .pointer and @typeInfo(info.pointer.child) == .@"fn";
+}
+
+fn buildShader(kind: Enum, src: [*:0]const u8) !Uint {
+    const sh = createShader(kind);
+    shaderSource(sh, 1, @ptrCast(&src), null);
+    compileShader(sh);
+    var ok: Int = 0;
+    getShaderiv(sh, COMPILE_STATUS, &ok);
+    if (ok != 0) return sh;
+
+    var buf: [512]u8 = undefined;
+    var len: Int = 0;
+    getShaderInfoLog(sh, buf.len, &len, &buf);
+    log("shader compile failed: {s}", .{buf[0..@intCast(len)]});
+    deleteShader(sh);
+    return error.ShaderCompile;
 }

@@ -1,4 +1,5 @@
 const gl = @import("gl.zig");
+const overlay = @import("overlay.zig");
 
 pub const InitState = enum { pending, ready, failed };
 
@@ -7,7 +8,9 @@ const State = struct {
     vao: gl.Uint,
     draw_fb: gl.Uint,
     read_fb: gl.Uint,
+    active_texture: gl.Enum,
     texture: gl.Uint,
+    array_buffer: gl.Uint,
     renderbuffer: gl.Uint,
     viewport: [4]gl.Int,
     blend_func: [4]gl.Enum,
@@ -25,7 +28,10 @@ const State = struct {
         s.vao = gl.getUint(gl.VERTEX_ARRAY_BINDING);
         s.draw_fb = gl.getUint(gl.DRAW_FRAMEBUFFER_BINDING);
         s.read_fb = gl.getUint(gl.READ_FRAMEBUFFER_BINDING);
+        s.active_texture = gl.getUint(gl.ACTIVE_TEXTURE);
+        gl.activeTexture(gl.TEXTURE0);
         s.texture = gl.getUint(gl.TEXTURE_BINDING_2D);
+        s.array_buffer = gl.getUint(gl.ARRAY_BUFFER_BINDING);
         s.renderbuffer = gl.getUint(gl.RENDERBUFFER_BINDING);
         gl.getIntegerv(gl.VIEWPORT, &s.viewport);
         s.blend_func = .{
@@ -49,7 +55,10 @@ const State = struct {
         gl.bindVertexArray(s.vao);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.draw_fb);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.read_fb);
+        gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, s.texture);
+        gl.activeTexture(s.active_texture);
+        gl.bindBuffer(gl.ARRAY_BUFFER, s.array_buffer);
         gl.bindRenderbuffer(gl.RENDERBUFFER, s.renderbuffer);
         gl.viewport(s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3]);
         gl.blendFuncSeparate(s.blend_func[0], s.blend_func[1], s.blend_func[2], s.blend_func[3]);
@@ -118,6 +127,7 @@ pub fn init(gp: gl.GetProcFn) !void {
     try gl.load(gp);
     // binds must reach real framebuffer 0
     if (real_bind_fb) |f| gl.bindFramebuffer = f;
+    overlay.init();
 }
 
 pub fn bindFramebufferHook(target: gl.Enum, fb: gl.Uint) callconv(.c) void {
@@ -139,20 +149,24 @@ pub fn setResolution(w: gl.Int, h: gl.Int) !void {
 }
 
 pub fn present(win_w: gl.Int, win_h: gl.Int) void {
-    const t = virtual orelse return;
     const saved = State.save();
     defer saved.restore();
 
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.fbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, 0);
     gl.disable(gl.SCISSOR_TEST);
     gl.colorMask(1, 1, 1, 1);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
 
-    const x = @divTrunc(win_w - t.w, 2);
-    const y = @divTrunc(win_h - t.h, 2);
-    gl.blitFramebuffer(0, 0, t.w, t.h, x, y, x + t.w, y + t.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    if (virtual) |t| {
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.fbo);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const x = @divTrunc(win_w - t.w, 2);
+        const y = @divTrunc(win_h - t.h, 2);
+        gl.blitFramebuffer(0, 0, t.w, t.h, x, y, x + t.w, y + t.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    }
+
+    const capture: ?overlay.Capture = if (virtual) |t| .{ .tex = t.tex, .w = t.w, .h = t.h } else null;
+    overlay.draw(win_w, win_h, capture);
 }
 
 // game draws to framebuffer 0, redirect to the fake target to force res
