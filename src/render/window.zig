@@ -64,11 +64,6 @@ pub fn resetResolution() void {
     pending = .{};
 }
 
-pub fn toggleResolution(w: c_int, h: c_int) void {
-    const same = if (targetResolution()) |r| r.w == w and r.h == h else false;
-    if (same) resetResolution() else forceResolution(w, h);
-}
-
 // change waits for next frame, null when not forced
 pub fn targetResolution() ?Size {
     const p = pending orelse return res;

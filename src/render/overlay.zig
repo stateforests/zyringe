@@ -3,41 +3,35 @@ const gl = @import("gl.zig");
 const log = @import("../main.zig").log;
 const config = @import("../config.zig");
 
-pub const max_keys = 8;
+pub const max_recolors = 8;
 const font_cols = 16;
 const font_w = font_cols * 8;
 const font_h = 128 / font_cols * 8;
 
 pub const Rect = struct { x: gl.Int, y: gl.Int, w: gl.Int, h: gl.Int };
+pub const Point = struct { x: gl.Int, y: gl.Int };
 pub const Capture = struct { tex: gl.Uint, w: gl.Int, h: gl.Int };
 
-const Image = struct {
-    tex: gl.Uint,
-    w: gl.Int,
-    h: gl.Int,
-    at: Rect,
-};
-
-pub const ImageSpec = struct { path: [:0]const u8, at: Rect };
-
-pub const Text = struct {
-    text: []const u8,
-    x: gl.Int,
-    y: gl.Int,
-    size: gl.Int,
-    color: [4]f32,
-};
-
-pub const Key = struct { match: [4]f32, color: [4]f32 };
+pub const Recolor = struct { from: [4]f32, to: [4]f32 };
 
 pub const Mirror = struct {
-    from: Rect,
-    to: Rect,
-    res_w: gl.Int,
-    res_h: gl.Int,
-    keys: []const Key = &.{},
+    source: Rect,
+    target: Rect,
+    recolor: []const Recolor = &.{},
     tolerance: f32 = 0.01,
 };
+
+pub const Image = struct { path: [:0]const u8, target: Rect };
+
+pub const Label = struct {
+    text: []const u8,
+    target: Point,
+    size: gl.Int = 16,
+    color: [4]f32 = .{ 1, 1, 1, 1 },
+};
+
+// tex is 0 if it didn't load
+const Texture = struct { path: []const u8, tex: gl.Uint, w: gl.Int, h: gl.Int };
 
 const Shader = struct {
     program: gl.Uint,
@@ -58,7 +52,7 @@ extern fn stbi_failure_reason() ?[*:0]const u8;
 extern fn stbi_set_flip_vertically_on_load(flag: c_int) void;
 extern const font8x8_basic: [128][8]u8;
 
-var images: []?Image = &.{};
+var textures: std.ArrayList(Texture) = .empty;
 var shader: ?Shader = null;
 var font: gl.Uint = 0;
 
@@ -67,13 +61,16 @@ pub fn init() void {
         log("overlay disabled: {s}", .{@errorName(err)});
         return;
     };
-    const specs = config.current.images;
-    images = std.heap.c_allocator.alloc(?Image, specs.len) catch &.{};
-    for (images, specs[0..images.len]) |*img, spec| img.* = imageLoad(spec);
+    for (config.current.modes) |m| for (m.images) |img| {
+        if (textureOf(img.path) != null) continue;
+        // failed loads are kept so they're only logged once
+        const t = imageLoad(img.path) orelse Texture{ .path = img.path, .tex = 0, .w = 0, .h = 0 };
+        textures.append(std.heap.c_allocator, t) catch {};
+    };
     font = fontCreate();
 }
 
-pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
+pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture, mode: *const config.Mode) void {
     const s = shader orelse return;
     gl.viewport(0, 0, win_w, win_h);
     gl.disable(gl.DEPTH_TEST);
@@ -90,29 +87,39 @@ pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture) void {
     gl.bindBuffer(gl.ARRAY_BUFFER, s.vbo);
 
     gl.disable(gl.BLEND);
-    if (capture) |c| for (config.current.mirrors) |m| mirrorRender(m, c);
+    // mirrors read the forced resolution, so wait until it's applied
+    if (capture) |c| if (mode.resolution) |r| if (c.w == r.w and c.h == r.h) {
+        for (mode.mirrors) |m| mirrorRender(m, c);
+    };
 
     gl.enable(gl.BLEND);
-    for (images) |maybe_img| if (maybe_img) |img| imageRender(img);
-    for (config.current.texts) |t| textRender(t);
+    for (mode.images) |img| imageRender(img);
+    for (mode.labels) |label| labelRender(label);
+}
+
+fn textureOf(path: []const u8) ?Texture {
+    for (textures.items) |t| if (std.mem.eql(u8, t.path, path)) return t;
+    return null;
 }
 
 fn imageRender(img: Image) void {
-    rectDraw(img.tex, img.w, img.h, .{ .x = 0, .y = 0, .w = img.w, .h = img.h }, img.at);
+    const t = textureOf(img.path) orelse return;
+    if (t.tex == 0) return;
+    rectDraw(t.tex, t.w, t.h, .{ .x = 0, .y = 0, .w = t.w, .h = t.h }, img.target);
 }
 
-fn textRender(t: Text) void {
+fn labelRender(t: Label) void {
     gl.uniform4f(shader.?.u_color, t.color[0], t.color[1], t.color[2], t.color[3]);
     defer gl.uniform4f(shader.?.u_color, 1, 1, 1, 1);
     gl.bindTexture(gl.TEXTURE_2D, font);
 
     var batch: [64][6][4]f32 = undefined;
     var n: usize = 0;
-    var x = t.x;
-    var y = t.y;
+    var x = t.target.x;
+    var y = t.target.y;
     for (t.text) |c| {
         if (c == '\n') {
-            x = t.x;
+            x = t.target.x;
             y += t.size;
             continue;
         }
@@ -137,15 +144,14 @@ fn glyphsDraw(glyphs: []const [6][4]f32) void {
 }
 
 fn mirrorRender(m: Mirror, capture: Capture) void {
-    if (m.res_w != capture.w or m.res_h != capture.h) return;
-    if (m.keys.len == 0) return rectDraw(capture.tex, capture.w, capture.h, m.from, m.to);
+    if (m.recolor.len == 0) return rectDraw(capture.tex, capture.w, capture.h, m.source, m.target);
 
-    const keys = m.keys[0..@min(m.keys.len, max_keys)];
-    var match: [max_keys][3]f32 = undefined;
-    var color: [max_keys][4]f32 = undefined;
+    const keys = m.recolor[0..@min(m.recolor.len, max_recolors)];
+    var match: [max_recolors][3]f32 = undefined;
+    var color: [max_recolors][4]f32 = undefined;
     for (keys, match[0..keys.len], color[0..keys.len]) |k, *mt, *c| {
-        mt.* = k.match[0..3].*;
-        c.* = k.color;
+        mt.* = k.from[0..3].*;
+        c.* = k.to;
     }
 
     const s = shader.?;
@@ -155,7 +161,7 @@ fn mirrorRender(m: Mirror, capture: Capture) void {
     gl.uniform4fv(s.u_key_color, n, @ptrCast(&color));
     gl.uniform1f(s.u_tolerance, m.tolerance);
     gl.enable(gl.BLEND);
-    rectDraw(capture.tex, capture.w, capture.h, m.from, m.to);
+    rectDraw(capture.tex, capture.w, capture.h, m.source, m.target);
     gl.disable(gl.BLEND);
     gl.uniform1i(s.u_key_count, 0);
 }
@@ -186,21 +192,21 @@ fn rectDraw(tex: gl.Uint, tex_w: gl.Int, tex_h: gl.Int, from: Rect, to: Rect) vo
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 
-fn imageLoad(spec: ImageSpec) ?Image {
+fn imageLoad(path: [:0]const u8) ?Texture {
     var w: c_int = 0;
     var h: c_int = 0;
     var comp: c_int = 0;
     // gl textures start on bottom row
     stbi_set_flip_vertically_on_load(1);
-    const pixels = stbi_load(spec.path, &w, &h, &comp, 4) orelse {
+    const pixels = stbi_load(path, &w, &h, &comp, 4) orelse {
         const reason = if (stbi_failure_reason()) |r| std.mem.span(r) else "unknown";
-        log("can't load image {s}: {s}", .{ spec.path, reason });
+        log("can't load image {s}: {s}", .{ path, reason });
         return null;
     };
     defer stbi_image_free(pixels);
 
     const tex = textureCreate(w, h, pixels, gl.LINEAR);
-    return .{ .tex = tex, .w = w, .h = h, .at = spec.at };
+    return .{ .path = path, .tex = tex, .w = w, .h = h };
 }
 
 fn fontCreate() gl.Uint {

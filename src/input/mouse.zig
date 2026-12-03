@@ -1,5 +1,4 @@
 const std = @import("std");
-const config = @import("../config.zig");
 const window = @import("../render.zig").window;
 
 var cursor_disabled = false;
@@ -16,10 +15,6 @@ pub fn setSpeed(s: f64) void {
 
 pub fn speed() f64 {
     return mouse_speed;
-}
-
-pub fn resetSpeed() void {
-    setSpeed(config.current.mouse.speed);
 }
 
 pub fn isCaptured() bool {

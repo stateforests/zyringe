@@ -5,7 +5,7 @@ const lua = @import("lua.zig");
 // lua functions in `functions` and nested groups in `groups`
 const zyringe = struct {
     pub const groups = .{
-        .{ "resolution", @import("api/resolution.zig") },
+        .{ "modes", @import("api/modes.zig") },
         .{ "mouse", @import("api/mouse.zig") },
         .{ "keys", @import("api/keys.zig") },
         .{ "sys", @import("api/sys.zig") },

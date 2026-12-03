@@ -1,5 +1,6 @@
 const hooks = @import("hooks.zig");
 const config = @import("config.zig");
+const modes = @import("modes.zig");
 const log = @import("main.zig").log;
 pub const gl = @import("render/gl.zig");
 pub const window = @import("render/window.zig");
@@ -91,7 +92,10 @@ pub fn swapBuffers(win: ?*anyopaque) callconv(.c) void {
     }
     if (@atomicLoad(?SwapFn, &real_swap, .acquire)) |swap| swap(win);
     // resize between frames
-    if (ready) window.applyPending(win);
+    if (ready) {
+        modes.applyPending();
+        window.applyPending(win);
+    }
 }
 
 fn init() bool {
@@ -127,5 +131,5 @@ fn present(win_w: gl.Int, win_h: gl.Int) void {
     }
 
     const capture: ?overlay.Capture = if (virtual) |t| .{ .tex = t.tex, .w = t.w, .h = t.h } else null;
-    overlay.draw(win_w, win_h, capture);
+    overlay.draw(win_w, win_h, capture, modes.current());
 }

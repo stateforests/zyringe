@@ -1,5 +1,6 @@
 const std = @import("std");
 const input = @import("../input.zig");
+const modes = @import("../modes.zig");
 
 pub const groups = .{
     .{ "speed", speed },
@@ -22,6 +23,6 @@ const speed = struct {
     }
 
     fn reset() void {
-        input.mouse.resetSpeed();
+        input.mouse.setSpeed(modes.mouseSpeed());
     }
 };
