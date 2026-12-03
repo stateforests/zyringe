@@ -6,6 +6,7 @@ pub const keybinds = @import("input/keybinds.zig");
 pub const rebinds = @import("input/rebinds.zig");
 pub const mouse = @import("input/mouse.zig");
 pub const repeat = @import("input/repeat.zig");
+pub const keymap = @import("input/keymap.zig");
 pub const Bind = bind.Bind;
 
 pub const RELEASE = 0;
@@ -183,6 +184,7 @@ pub fn update() void {
 
 fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
     if (action == REPEAT and repeat.active()) return;
+    keymap.track(scancode, action);
     repeat.track(key, scancode, action, mods);
     keyEvent(win, key, scancode, action, mods);
 }
@@ -192,6 +194,16 @@ fn keyEvent(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: 
     const hidden = held_keys.update(key, action, used);
     // a rebound key's text would be the wrong key's
     hide_chars = hidden or forward(win, .{ .key = key }, scancode, action, mods);
+    if (hide_chars or action == RELEASE) return;
+    if (keymap.char(scancode)) |cp| typed(win, cp, mods);
+}
+
+// text from xkb layout
+fn typed(win: ?*anyopaque, codepoint: u32, mods: c_int) void {
+    const m = rebinds.gameMods(mods);
+    if (game_char_mods_cb) |cb| cb(win, codepoint, m);
+    if (m & (bind.MOD_CTRL | bind.MOD_ALT) != 0) return;
+    if (game_char_cb) |cb| cb(win, codepoint);
 }
 
 fn buttonCallback(win: ?*anyopaque, button: c_int, action: c_int, mods: c_int) callconv(.c) void {
@@ -201,12 +213,12 @@ fn buttonCallback(win: ?*anyopaque, button: c_int, action: c_int, mods: c_int) c
 }
 
 fn charCallback(win: ?*anyopaque, codepoint: c_uint) callconv(.c) void {
-    if (hide_chars) return;
+    if (hide_chars or keymap.active()) return;
     if (game_char_cb) |cb| cb(win, codepoint);
 }
 
 fn charModsCallback(win: ?*anyopaque, codepoint: c_uint, mods: c_int) callconv(.c) void {
-    if (hide_chars) return;
+    if (hide_chars or keymap.active()) return;
     if (game_char_mods_cb) |cb| cb(win, codepoint, rebinds.gameMods(mods));
 }
 

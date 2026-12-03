@@ -221,7 +221,11 @@ const Parser = struct {
         if (t != lua.LUA_TTABLE) return p.fail("keys", "expected a table");
         const old = p.enter("keys", .{});
         defer p.leave(old);
-        const k: config.Keys = .{ .repeat_rate = try p.positive("repeat_rate"), .repeat_delay = try p.positive("repeat_delay") };
+        const k: config.Keys = .{
+            .repeat_rate = try p.positive("repeat_rate"),
+            .repeat_delay = try p.positive("repeat_delay"),
+            .layout = try p.cString("layout"),
+        };
         if ((k.repeat_rate == null) != (k.repeat_delay == null)) return p.fail("", "repeat_rate and repeat_delay go together");
         return k;
     }
@@ -315,6 +319,17 @@ const Parser = struct {
         if (t == lua.LUA_TNIL) return base orelse p.fail(key, "missing");
         if (t != lua.LUA_TSTRING) return p.fail(key, "expected a string");
         return p.gpa.dupe(u8, lua.toString(p.l, -1));
+    }
+
+    // null when not set or empty
+    fn cString(p: *Parser, comptime key: [:0]const u8) Error!?[:0]const u8 {
+        const t = p.get(key);
+        defer lua.pop(p.l, 1);
+        if (t == lua.LUA_TNIL) return null;
+        if (t != lua.LUA_TSTRING) return p.fail(key, "expected a string");
+        const s = lua.toString(p.l, -1);
+        if (s.len == 0) return null;
+        return try p.gpa.dupeSentinel(u8, s, 0);
     }
 
     fn color(p: *Parser, comptime key: [:0]const u8, base: ?[4]f32) Error![4]f32 {

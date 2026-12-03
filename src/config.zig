@@ -19,7 +19,11 @@ pub const Config = struct {
 };
 
 pub const Mouse = struct { speed: f64 = 1 };
-pub const Keys = struct { repeat_rate: ?f64 = null, repeat_delay: ?f64 = null };
+pub const Keys = struct {
+    repeat_rate: ?f64 = null,
+    repeat_delay: ?f64 = null,
+    layout: ?[:0]const u8 = null,
+};
 
 pub const Mode = struct {
     name: []const u8,
@@ -83,6 +87,7 @@ fn reload() bool {
     arena = next;
     current = cfg;
     modes.loaded(previous);
+    input.keymap.reload();
     if (old_state) |old| lua.lua_close(old);
     if (old_arena) |a| a.deinit();
     log("config loaded: {d} modes, {d} keybinds, {d} rebinds", .{ cfg.modes.len, cfg.keybinds.len, cfg.rebinds.len });

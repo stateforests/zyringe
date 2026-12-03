@@ -31,6 +31,7 @@ const glfw_hooks = .{
     .{ "glfwSetCharCallback", &input.real_set_char_cb, &input.setCharCallback },
     .{ "glfwSetCharModsCallback", &input.real_set_char_mods_cb, &input.setCharModsCallback },
     .{ "glfwGetKey", &input.real_get_key, &input.getKey },
+    .{ "glfwGetKeyScancode", &input.keymap.real_get_key_scancode, &input.keymap.getKeyScancode },
     .{ "glfwGetMouseButton", &input.real_get_button, &input.getMouseButton },
     .{ "glfwSetCursorPosCallback", &input.real_set_cursor_cb, &input.setCursorPosCallback },
     .{ "glfwGetCursorPos", &input.real_get_cursor_pos, &input.getCursorPos },
