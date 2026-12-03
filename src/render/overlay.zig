@@ -61,13 +61,21 @@ pub fn init() void {
         log("overlay disabled: {s}", .{@errorName(err)});
         return;
     };
+    loadImages();
+    font = fontCreate();
+}
+
+// also after reloads, so edited image files show up
+pub fn loadImages() void {
+    if (shader == null) return;
+    for (textures.items) |*t| gl.destroy(gl.deleteTextures, &t.tex);
+    textures.clearRetainingCapacity();
     for (config.current.modes) |m| for (m.images) |img| {
         if (textureOf(img.path) != null) continue;
         // failed loads are kept so they're only logged once
         const t = imageLoad(img.path) orelse Texture{ .path = img.path, .tex = 0, .w = 0, .h = 0 };
         textures.append(std.heap.c_allocator, t) catch {};
     };
-    font = fontCreate();
 }
 
 pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture, mode: *const config.Mode) void {

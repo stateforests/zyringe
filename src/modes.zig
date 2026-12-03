@@ -36,15 +36,21 @@ pub fn applyPending() void {
     pending = null;
     if (i == active) return;
     active = i;
-    const m = current();
-    if (m.resolution) |r| window.forceResolution(r.w, r.h) else window.resetResolution();
-    input.mouse.setSpeed(mouseSpeed());
+    apply();
 }
 
-pub fn loaded() void {
+pub fn loaded(previous: []const u8) void {
     pending = null;
-    active = normal();
-    if (window.targetResolution() != null) window.resetResolution();
+    active = find(previous) orelse normal();
+    apply();
+}
+
+fn apply() void {
+    const want = current().resolution;
+    const have = window.targetResolution();
+    if (want) |r| {
+        if (have == null or have.?.w != r.w or have.?.h != r.h) window.forceResolution(r.w, r.h);
+    } else if (have != null) window.resetResolution();
     input.mouse.setSpeed(mouseSpeed());
 }
 

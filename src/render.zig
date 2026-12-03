@@ -86,6 +86,7 @@ pub fn swapBuffers(win: ?*anyopaque) callconv(.c) void {
     // gl functions only exist after game context fully loads
     if (init_state == .pending) init_state = if (init()) .ready else .failed;
     const ready = init_state == .ready;
+    if (ready and config.update()) overlay.loadImages();
     if (ready) {
         const size = window.realFbSize(win);
         present(size.w, size.h);
