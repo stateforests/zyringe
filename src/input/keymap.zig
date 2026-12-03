@@ -40,6 +40,8 @@ var context: ?*Context = null;
 var keymap: ?*Keymap = null;
 var state: ?*State = null;
 var dirty = true;
+var override: ?[:0]const u8 = null;
+var override_buf: [64:0]u8 = undefined;
 // glfw on wayland gives evdev codes, on x11 they're already xkb keycodes
 var offset: ?u32 = null;
 
@@ -49,7 +51,20 @@ pub fn getKeyScancode(key: c_int) callconv(.c) c_int {
 }
 
 pub fn reload() void {
+    override = null;
     dirty = true;
+}
+
+// null goes back to the config og
+pub fn setLayout(name: ?[]const u8) !void {
+    if (name) |n| {
+        if (n.len > override_buf.len) return error.@"layout name is too long";
+        @memcpy(override_buf[0..n.len], n);
+        override_buf[n.len] = 0;
+        override = override_buf[0..n.len :0];
+    } else override = null;
+    rebuild();
+    if (layoutName() != null and state == null) return error.@"xkb can't build that layout";
 }
 
 pub fn active() bool {
@@ -85,8 +100,7 @@ fn rebuild() void {
     state = null;
     keymap = null;
 
-    const k = config.current.keys;
-    const layout = k.layout orelse return;
+    const layout = layoutName() orelse return;
     if (context == null) {
         hooks.loadLibrary(xkb, lib_name, "xkb_") catch |err| {
             log("keymap disabled: {s}", .{@errorName(err)});
@@ -114,4 +128,9 @@ fn rebuild() void {
     };
     state = xkb.state_new(keymap.?);
     log("keymap: using {s}", .{layout});
+}
+
+fn layoutName() ?[:0]const u8 {
+    const l = override orelse return config.current.keys.layout;
+    return if (l.len == 0) null else l;
 }

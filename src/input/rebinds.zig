@@ -6,6 +6,11 @@ const Bind = bind.Bind;
 
 pub const Rebind = struct { from: Bind, to: Bind };
 
+pub const max_override = 64;
+
+var override: ?[]const Rebind = null;
+var override_buf: [max_override]Rebind = undefined;
+
 // input rebind mapping
 var rebound_keys: [bind.KEY_LAST + 1]?Bind = @splat(null);
 var rebound_buttons: [bind.MOUSE_BUTTON_LAST + 1]?Bind = @splat(null);
@@ -44,8 +49,22 @@ pub fn gameMods(mods: c_int) c_int {
     return m;
 }
 
+// null goes back to the config og
+pub fn set(list: ?[]const Rebind) void {
+    const l = list orelse {
+        override = null;
+        return;
+    };
+    @memcpy(override_buf[0..l.len], l);
+    override = override_buf[0..l.len];
+}
+
+pub fn reload() void {
+    override = null;
+}
+
 fn find(source: Bind) ?Bind {
-    for (config.current.rebinds) |r| if (std.meta.eql(r.from, source)) return r.to;
+    for (override orelse config.current.rebinds) |r| if (std.meta.eql(r.from, source)) return r.to;
     return null;
 }
 

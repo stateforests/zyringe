@@ -88,6 +88,7 @@ fn reload() bool {
     current = cfg;
     modes.loaded(previous);
     input.keymap.reload();
+    input.rebinds.reload();
     if (old_state) |old| lua.lua_close(old);
     if (old_arena) |a| a.deinit();
     log("config loaded: {d} modes, {d} keybinds, {d} rebinds", .{ cfg.modes.len, cfg.keybinds.len, cfg.rebinds.len });
