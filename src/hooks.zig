@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const render = @import("render.zig");
 const window = render.window;
 const input = @import("input.zig");
+const clipboard = @import("clipboard.zig");
 const GetProcFn = render.gl.GetProcFn;
 
 const RTLD_NEXT: ?*anyopaque = @ptrFromInt(std.math.maxInt(usize));
@@ -39,6 +40,7 @@ const glfw_hooks = .{
     .{ "glfwGetWindowSize", &window.real_get_win_size, &window.getWindowSize },
     .{ "glfwSetFramebufferSizeCallback", &window.real_set_fb_cb, &window.setFramebufferSizeCallback },
     .{ "glfwSetWindowSizeCallback", &window.real_set_win_cb, &window.setWindowSizeCallback },
+    .{ "glfwSetClipboardString", &clipboard.real_set_clipboard, &clipboard.setClipboardString },
 };
 const gl_hooks = .{
     .{ "glBindFramebuffer", &render.resolution.real_bind_fb, &render.resolution.bindFramebufferHook },
