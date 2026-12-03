@@ -128,7 +128,7 @@ pub var getBooleanv: *const fn (Enum, [*]u8) callconv(.c) void = undefined;
 pub fn load(gp: GetProcFn) error{MissingFunction}!void {
     const self = @This();
     inline for (@typeInfo(self).@"struct".decl_names) |name| {
-        if (comptime isFnPtr(@TypeOf(@field(self, name)))) {
+        if (comptime @import("../hooks.zig").isFnPtr(@TypeOf(@field(self, name)))) {
             const sym = comptime "gl" ++ [_]u8{std.ascii.toUpper(name[0])} ++ name[1..];
             const p = gp(sym) orelse {
                 log("missing {s}", .{sym});
@@ -197,11 +197,6 @@ pub fn compile(vs_src: [*:0]const u8, fs_src: [*:0]const u8, attribs: []const [*
     getProgramInfoLog(p, buf.len, &len, &buf);
     log("program link failed: {s}", .{buf[0..@intCast(len)]});
     return error.ProgramLink;
-}
-
-fn isFnPtr(comptime T: type) bool {
-    const info = @typeInfo(T);
-    return info == .pointer and @typeInfo(info.pointer.child) == .@"fn";
 }
 
 fn buildShader(kind: Enum, src: [*:0]const u8) !Uint {

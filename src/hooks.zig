@@ -62,6 +62,22 @@ pub export fn dlopen(path: ?[*:0]const u8, flags: c_int) callconv(.c) ?*anyopaqu
     return real(path, flags & ~RTLD_DEEPBIND);
 }
 
+// fills T's function pointers with prefix ++ their name, @typeInfo only sees pub ones
+pub fn loadLibrary(comptime T: type, name: [*:0]const u8, comptime prefix: [:0]const u8) !void {
+    const handle = dlopen(name, @bitCast(std.c.RTLD{ .NOW = true })) orelse return error.LibraryNotFound;
+    inline for (@typeInfo(T).@"struct".decl_names) |decl| {
+        if (comptime isFnPtr(@TypeOf(@field(T, decl)))) {
+            const p = dlsym(handle, prefix ++ decl) orelse return error.MissingFunction;
+            @field(T, decl) = @ptrCast(@alignCast(p));
+        }
+    }
+}
+
+pub fn isFnPtr(comptime T: type) bool {
+    const info = @typeInfo(T);
+    return info == .pointer and @typeInfo(info.pointer.child) == .@"fn";
+}
+
 fn intercept(comptime hooks: anytype, name: []const u8, ptr: *anyopaque) ?*anyopaque {
     inline for (hooks) |h| {
         if (std.mem.eql(u8, name, h[0])) {

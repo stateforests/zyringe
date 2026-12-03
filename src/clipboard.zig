@@ -50,7 +50,7 @@ const SelectionNotify = extern struct {
     tail: [12]u8 = @splat(0),
 };
 
-// c functions without their xcb_ prefix, private ones are invisible to the loader
+// c functions without their xcb_ prefix
 const xcb = struct {
     pub var connect: *const fn (?[*:0]const u8, ?*c_int) callconv(.c) *Connection = undefined;
     pub var connection_has_error: *const fn (*Connection) callconv(.c) c_int = undefined;
@@ -96,7 +96,7 @@ pub fn setClipboardString(win: ?*anyopaque, text: [*:0]const u8) callconv(.c) vo
 }
 
 fn start() bool {
-    xcbLoad() catch |err| {
+    hooks.loadLibrary(xcb, lib_name, "xcb_") catch |err| {
         log("clipboard: can't reach xwayland: {s}", .{@errorName(err)});
         return false;
     };
@@ -145,14 +145,6 @@ fn answer(req: *const SelectionRequest) void {
     const notify: SelectionNotify = .{ .time = req.time, .requestor = req.requestor, .selection = req.selection, .target = req.target, .property = property };
     _ = xcb.send_event(conn, 0, req.requestor, 0, &notify);
     _ = xcb.flush(conn);
-}
-
-fn xcbLoad() !void {
-    const handle = hooks.dlopen(lib_name, @bitCast(std.c.RTLD{ .NOW = true })) orelse return error.XcbNotFound;
-    inline for (@typeInfo(xcb).@"struct".decl_names) |name| {
-        const ptr = hooks.dlsym(handle, "xcb_" ++ name) orelse return error.MissingFunction;
-        @field(xcb, name) = @ptrCast(@alignCast(ptr));
-    }
 }
 
 fn xcbConnect() ?*Connection {

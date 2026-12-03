@@ -55,12 +55,7 @@ var loaded = false;
 
 pub fn load() !void {
     if (loaded) return;
-    const handle = hooks.dlopen(lib_name, @bitCast(std.c.RTLD{ .NOW = true })) orelse return error.LuaJitNotFound;
-    inline for (@typeInfo(@This()).@"struct".decl_names) |name| {
-        if (comptime !std.mem.startsWith(u8, name, "lua")) continue;
-        const ptr = hooks.dlsym(handle, name) orelse return error.MissingFunction;
-        @field(@This(), name) = @ptrCast(@alignCast(ptr));
-    }
+    try hooks.loadLibrary(@This(), lib_name, "");
     loaded = true;
 }
 

@@ -88,7 +88,7 @@ fn rebuild() void {
     const k = config.current.keys;
     const layout = k.layout orelse return;
     if (context == null) {
-        load() catch |err| {
+        hooks.loadLibrary(xkb, lib_name, "xkb_") catch |err| {
             log("keymap disabled: {s}", .{@errorName(err)});
             return;
         };
@@ -114,12 +114,4 @@ fn rebuild() void {
     };
     state = xkb.state_new(keymap.?);
     log("keymap: using {s}", .{layout});
-}
-
-fn load() !void {
-    const handle = hooks.dlopen(lib_name, @bitCast(std.c.RTLD{ .NOW = true })) orelse return error.XkbcommonNotFound;
-    inline for (@typeInfo(xkb).@"struct".decl_names) |name| {
-        const p = hooks.dlsym(handle, "xkb_" ++ name) orelse return error.MissingFunction;
-        @field(xkb, name) = @ptrCast(@alignCast(p));
-    }
 }
