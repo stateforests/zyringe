@@ -28,19 +28,18 @@ const Definitions = struct {
     labels: []const Named(Label),
 };
 
-// reads the variables config.lua set
-pub fn globals(gpa: std.mem.Allocator, l: *lua.State, dir: []const u8) Error!config.Config {
-    lua.lua_pushvalue(l, lua.LUA_GLOBALSINDEX);
-    defer lua.pop(l, 1);
+// reads the table config.lua returns
+pub fn root(gpa: std.mem.Allocator, l: *lua.State, dir: []const u8) Error!config.Config {
     var p: Parser = .{ .l = l, .gpa = gpa, .dir = dir };
     const defs: Definitions = .{
         .mirrors = try p.definitions(Mirror, "mirrors", Parser.mirror),
         .images = try p.definitions(Image, "images", Parser.image),
         .labels = try p.definitions(Label, "labels", Parser.label),
     };
+    const in = try p.inputs();
     return .{
-        .mouse = .{ .speed = (try p.speed()) orelse 1 },
-        .keys = try p.keys(),
+        .mouse = in.mouse,
+        .keys = in.keys,
         .modes = try p.modes(defs),
         .keybinds = try p.keybinds(),
         .rebinds = try p.rebinds(),
@@ -201,6 +200,16 @@ const Parser = struct {
             .size = try p.int("size", if (base) |b| b.size else 16),
             .color = try p.color("color", if (base) |b| b.color else .{ 1, 1, 1, 1 }),
         };
+    }
+
+    fn inputs(p: *Parser) Error!struct { mouse: config.Mouse, keys: config.Keys } {
+        const t = p.get("input");
+        defer lua.pop(p.l, 1);
+        if (t == lua.LUA_TNIL) return .{ .mouse = .{}, .keys = .{} };
+        if (t != lua.LUA_TTABLE) return p.fail("input", "expected a table");
+        const old = p.enter("input", .{});
+        defer p.leave(old);
+        return .{ .mouse = .{ .speed = (try p.speed()) orelse 1 }, .keys = try p.keys() };
     }
 
     // sensitivity

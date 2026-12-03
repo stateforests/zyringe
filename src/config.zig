@@ -111,6 +111,11 @@ fn read(gpa: std.mem.Allocator, l: *lua.State, path: [:0]const u8) parse.Error!C
         log("config: {s}", .{lua.toString(l, -1)});
         return error.InvalidConfig;
     }
-    if (!lua.call(l, 0, 0)) return error.InvalidConfig;
-    return parse.globals(gpa, l, dir);
+    if (!lua.call(l, 0, 1)) return error.InvalidConfig;
+    defer lua.pop(l, 1);
+    if (lua.lua_type(l, -1) != lua.LUA_TTABLE) {
+        log("config: should return a table, got {s}", .{lua.typeName(l, -1)});
+        return error.InvalidConfig;
+    }
+    return parse.root(gpa, l, dir);
 }
