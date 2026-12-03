@@ -40,9 +40,9 @@ const Shader = struct {
     u_size: gl.Int,
     u_tex: gl.Int,
     u_color: gl.Int,
-    u_key_count: gl.Int,
-    u_key_match: gl.Int,
-    u_key_color: gl.Int,
+    u_recolor_count: gl.Int,
+    u_recolor_from: gl.Int,
+    u_recolor_to: gl.Int,
     u_tolerance: gl.Int,
 };
 
@@ -88,7 +88,7 @@ pub fn draw(win_w: gl.Int, win_h: gl.Int, capture: ?Capture, mode: *const config
     gl.uniform2f(s.u_size, @floatFromInt(win_w), @floatFromInt(win_h));
     gl.uniform1i(s.u_tex, 0);
     gl.uniform4f(s.u_color, 1, 1, 1, 1);
-    gl.uniform1i(s.u_key_count, 0);
+    gl.uniform1i(s.u_recolor_count, 0);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(s.vao);
@@ -154,24 +154,24 @@ fn glyphsDraw(glyphs: []const [6][4]f32) void {
 fn mirrorRender(m: Mirror, capture: Capture) void {
     if (m.recolor.len == 0) return rectDraw(capture.tex, capture.w, capture.h, m.source, m.target);
 
-    const keys = m.recolor[0..@min(m.recolor.len, max_recolors)];
-    var match: [max_recolors][3]f32 = undefined;
-    var color: [max_recolors][4]f32 = undefined;
-    for (keys, match[0..keys.len], color[0..keys.len]) |k, *mt, *c| {
-        mt.* = k.from[0..3].*;
-        c.* = k.to;
+    const recolors = m.recolor[0..@min(m.recolor.len, max_recolors)];
+    var from: [max_recolors][3]f32 = undefined;
+    var to: [max_recolors][4]f32 = undefined;
+    for (recolors, from[0..recolors.len], to[0..recolors.len]) |r, *f, *t| {
+        f.* = r.from[0..3].*;
+        t.* = r.to;
     }
 
     const s = shader.?;
-    const n: gl.Int = @intCast(keys.len);
-    gl.uniform1i(s.u_key_count, n);
-    gl.uniform3fv(s.u_key_match, n, @ptrCast(&match));
-    gl.uniform4fv(s.u_key_color, n, @ptrCast(&color));
+    const n: gl.Int = @intCast(recolors.len);
+    gl.uniform1i(s.u_recolor_count, n);
+    gl.uniform3fv(s.u_recolor_from, n, @ptrCast(&from));
+    gl.uniform4fv(s.u_recolor_to, n, @ptrCast(&to));
     gl.uniform1f(s.u_tolerance, m.tolerance);
     gl.enable(gl.BLEND);
     rectDraw(capture.tex, capture.w, capture.h, m.source, m.target);
     gl.disable(gl.BLEND);
-    gl.uniform1i(s.u_key_count, 0);
+    gl.uniform1i(s.u_recolor_count, 0);
 }
 
 fn quad(tex_w: gl.Int, tex_h: gl.Int, from: Rect, to: Rect) [4][4]f32 {
@@ -273,9 +273,9 @@ fn shaderCreate() !Shader {
         .u_size = gl.getUniformLocation(program, "size"),
         .u_tex = gl.getUniformLocation(program, "tex"),
         .u_color = gl.getUniformLocation(program, "color"),
-        .u_key_count = gl.getUniformLocation(program, "key_count"),
-        .u_key_match = gl.getUniformLocation(program, "key_match"),
-        .u_key_color = gl.getUniformLocation(program, "key_color"),
+        .u_recolor_count = gl.getUniformLocation(program, "recolor_count"),
+        .u_recolor_from = gl.getUniformLocation(program, "recolor_from"),
+        .u_recolor_to = gl.getUniformLocation(program, "recolor_to"),
         .u_tolerance = gl.getUniformLocation(program, "tolerance"),
     };
     gl.bindVertexArray(s.vao);
