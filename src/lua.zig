@@ -29,6 +29,8 @@ pub var lua_tonumber: *const fn (*State, c_int) callconv(.c) f64 = undefined;
 pub var lua_tolstring: *const fn (*State, c_int, ?*usize) callconv(.c) ?[*]const u8 = undefined;
 pub var lua_getfield: *const fn (*State, c_int, [*:0]const u8) callconv(.c) void = undefined;
 pub var lua_rawgeti: *const fn (*State, c_int, c_int) callconv(.c) void = undefined;
+pub var lua_rawseti: *const fn (*State, c_int, c_int) callconv(.c) void = undefined;
+pub var lua_rawequal: *const fn (*State, c_int, c_int) callconv(.c) c_int = undefined;
 pub var lua_objlen: *const fn (*State, c_int) callconv(.c) usize = undefined;
 pub var lua_gettop: *const fn (*State) callconv(.c) c_int = undefined;
 pub var lua_insert: *const fn (*State, c_int) callconv(.c) void = undefined;
@@ -94,6 +96,10 @@ pub fn addSearchPath(l: *State, dir: []const u8) void {
     if (path.len == 0) return;
     lua_pushlstring(l, path.ptr, path.len);
     lua_setfield(l, -2, "path");
+}
+
+pub fn upvalueIndex(i: c_int) c_int {
+    return LUA_GLOBALSINDEX - i;
 }
 
 pub fn pop(l: *State, n: c_int) void {
@@ -194,7 +200,7 @@ fn push(l: *State, comptime name: []const u8, v: anytype) c_int {
 }
 
 // unwinds zig frames w/o running defers, so don't hold anything when calling
-fn raise(l: *State, comptime fmt: []const u8, args: anytype) noreturn {
+pub fn raise(l: *State, comptime fmt: []const u8, args: anytype) noreturn {
     var buf: [512]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, fmt, args) catch fmt;
 

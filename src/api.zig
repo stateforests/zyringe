@@ -1,9 +1,13 @@
 const lua = @import("lua.zig");
+const events = @import("events.zig");
 
 // `zyringe.<group>.<name>`
 // api/<group>.zig defines <name>(...)
 // lua functions in `functions` and nested groups in `groups`
 const zyringe = struct {
+    pub const functions = .{
+        .{ "listen", &events.listen },
+    };
     pub const groups = .{
         .{ "modes", @import("api/modes.zig") },
         .{ "mouse", @import("api/mouse.zig") },
@@ -28,7 +32,9 @@ fn pushGroup(l: *lua.State, comptime path: [:0]const u8, comptime Group: type) v
     const groups = if (@hasDecl(Group, "groups")) Group.groups else .{};
     lua.lua_createtable(l, 0, functions.len + groups.len);
     inline for (functions) |func| {
-        lua.lua_pushcclosure(l, lua.wrap(path ++ "." ++ func[0], func[1]), 0);
+        // functions that have lua vals that zig can't handle are written as raw c functions
+        const f: lua.CFn = if (@TypeOf(func[1]) == lua.CFn) func[1] else lua.wrap(path ++ "." ++ func[0], func[1]);
+        lua.lua_pushcclosure(l, f, 0);
         lua.lua_setfield(l, -2, func[0]);
     }
     inline for (groups) |group| {
