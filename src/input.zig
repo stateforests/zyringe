@@ -1,6 +1,7 @@
 const std = @import("std");
 const window = @import("window.zig");
 const config = @import("config.zig");
+const lua = @import("lua.zig");
 
 const RELEASE = 0;
 const PRESS = 1;
@@ -8,6 +9,11 @@ const CURSOR = 0x00033001;
 const CURSOR_DISABLED = 0x00034003;
 const KEY_LAST = 348;
 const MOUSE_BUTTON_LAST = 7;
+const MOD_SHIFT = 0x1;
+const MOD_CTRL = 0x2;
+const MOD_ALT = 0x4;
+const MOD_SUPER = 0x8;
+const MOD_MASK = MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER;
 
 pub const KeyCb = *const fn (?*anyopaque, c_int, c_int, c_int, c_int) callconv(.c) void;
 pub const SetKeyCbFn = *const fn (?*anyopaque, ?KeyCb) callconv(.c) ?KeyCb;
@@ -25,7 +31,7 @@ pub const SetCursorCbFn = *const fn (?*anyopaque, ?CursorCb) callconv(.c) ?Curso
 pub const InputModeFn = *const fn (?*anyopaque, c_int, c_int) callconv(.c) void;
 
 pub const Bind = union(enum) { key: c_int, button: c_int };
-pub const Resolution = struct { bind: Bind, w: c_int, h: c_int };
+pub const Keybind = struct { bind: Bind, mods: ?c_int, ref: c_int = 0 };
 
 pub var real_set_key_cb: ?SetKeyCbFn = null;
 pub var real_set_button_cb: ?SetButtonCbFn = null;
@@ -45,6 +51,7 @@ var game_char_mods_cb: ?CharModsCb = null;
 var game_cursor_cb: ?CursorCb = null;
 
 var cursor_disabled = false;
+var game_window: ?*anyopaque = null;
 
 var held_keys: Held(KEY_LAST) = .{};
 var held_buttons: Held(MOUSE_BUTTON_LAST) = .{};
@@ -99,6 +106,40 @@ pub fn bindFromName(name: []const u8) ?Bind {
     return .{ .key = keyFromName(name) orelse return null };
 }
 
+pub fn parseKeybind(name: []const u8) ?Keybind {
+    var mods: ?c_int = 0;
+    var parts = std.mem.splitScalar(u8, name, '-');
+    var part = parts.next() orelse return null;
+    while (parts.next()) |next| : (part = next) {
+        if (std.mem.eql(u8, part, "*")) {
+            mods = null;
+        } else {
+            const m = modFromName(part) orelse return null;
+            if (mods) |*v| v.* |= m;
+        }
+    }
+    return .{ .bind = bindFromName(part) orelse return null, .mods = mods };
+}
+
+fn modFromName(name: []const u8) ?c_int {
+    const names = [_]struct { []const u8, c_int }{
+        .{ "Shift", MOD_SHIFT }, .{ "Ctrl", MOD_CTRL }, .{ "Alt", MOD_ALT }, .{ "Super", MOD_SUPER },
+    };
+    for (names) |m| if (std.ascii.eqlIgnoreCase(m[0], name)) return m[1];
+    return null;
+}
+
+// glfw loves to fight wth itself about if a mod key counts Lol
+fn modOfKey(key: c_int) c_int {
+    return switch (key) {
+        340, 344 => MOD_SHIFT,
+        341, 345 => MOD_CTRL,
+        342, 346 => MOD_ALT,
+        343, 347 => MOD_SUPER,
+        else => 0,
+    };
+}
+
 fn keyFromName(name: []const u8) ?c_int {
     if (name.len == 1 and std.ascii.isAlphanumeric(name[0])) return std.ascii.toUpper(name[0]);
     if (name.len == 3 and std.ascii.eqlIgnoreCase(name[0..2], "Kp") and std.ascii.isDigit(name[2])) return 320 + @as(c_int, name[2] - '0');
@@ -111,6 +152,7 @@ fn keyFromName(name: []const u8) ?c_int {
 }
 
 pub fn setKeyCallback(win: ?*anyopaque, cb: ?KeyCb) callconv(.c) ?KeyCb {
+    game_window = win;
     const prev = game_key_cb;
     game_key_cb = cb;
     if (real_set_key_cb) |f| _ = f(win, &keyCallback);
@@ -174,17 +216,60 @@ pub fn setInputMode(win: ?*anyopaque, mode: c_int, value: c_int) callconv(.c) vo
     if (real_set_input_mode) |f| f(win, mode, value);
 }
 
-fn pressed(bind: Bind) bool {
-    for (config.current.resolutions) |r| {
-        if (!std.meta.eql(r.bind, bind)) continue;
-        window.toggleResolution(r.w, r.h);
-        return true;
+// skip keybinds
+pub fn send(bind: Bind) void {
+    switch (bind) {
+        .key => |k| if (game_key_cb) |cb| {
+            cb(game_window, k, 0, PRESS, 0);
+            cb(game_window, k, 0, RELEASE, 0);
+        },
+        .button => |b| if (game_button_cb) |cb| {
+            cb(game_window, b, PRESS, 0);
+            cb(game_window, b, RELEASE, 0);
+        },
     }
-    return false;
+}
+
+// physically held
+pub fn isDown(bind: Bind) bool {
+    const f, const code = switch (bind) {
+        .key => |k| .{ real_get_key, k },
+        .button => |b| .{ real_get_button, b },
+    };
+    const get = f orelse return false;
+    return get(game_window, code) == PRESS;
+}
+
+// true if the overlay used the press
+fn pressed(bind: Bind, mods: c_int) bool {
+    const own = switch (bind) {
+        .key => |k| modOfKey(k),
+        .button => 0,
+    };
+    const kb = findKeybind(bind, mods & MOD_MASK & ~own) orelse return false;
+    const l = config.state orelse return false;
+    lua.lua_rawgeti(l, lua.LUA_REGISTRYINDEX, kb.ref);
+    // press is still consumed even if it errors
+    if (!lua.call(l, 0, 1)) return true;
+    defer lua.pop(l, 1);
+    return !(lua.lua_type(l, -1) == lua.LUA_TBOOLEAN and lua.lua_toboolean(l, -1) == 0);
+}
+
+fn findKeybind(bind: Bind, mods: c_int) ?Keybind {
+    var any: ?Keybind = null;
+    for (config.current.keybinds) |kb| {
+        if (!std.meta.eql(kb.bind, bind)) continue;
+        const m = kb.mods orelse {
+            if (any == null) any = kb;
+            continue;
+        };
+        if (m == mods) return kb;
+    }
+    return any;
 }
 
 fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
-    const used = action == PRESS and pressed(.{ .key = key });
+    const used = action == PRESS and pressed(.{ .key = key }, mods);
     const hidden = held_keys.update(key, action, used);
     hide_chars = hidden;
     if (hidden) return;
@@ -192,7 +277,7 @@ fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mod
 }
 
 fn buttonCallback(win: ?*anyopaque, button: c_int, action: c_int, mods: c_int) callconv(.c) void {
-    const used = action == PRESS and pressed(.{ .button = button });
+    const used = action == PRESS and pressed(.{ .button = button }, mods);
     if (held_buttons.update(button, action, used)) return;
     if (game_button_cb) |cb| cb(win, button, action, mods);
 }

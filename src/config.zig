@@ -10,7 +10,7 @@ pub const Config = struct {
     mirrors: []const overlay.Mirror = &.{},
     images: []const overlay.ImageSpec = &.{},
     texts: []const overlay.Text = &.{},
-    resolutions: []const input.Resolution = &.{},
+    keybinds: []const input.Keybind = &.{},
 };
 
 const Error = error{ InvalidConfig, OutOfMemory };
@@ -153,12 +153,37 @@ const Parser = struct {
         };
     }
 
-    fn resolution(p: *Parser) Error!input.Resolution {
-        const bind = input.bindFromName(try p.string("key")) orelse return p.fail("key", "unknown key, use names like \"F4\", \"J\", \"LeftAlt\" or \"Mouse4\"");
-        const w = try p.int("w", null);
-        const h = try p.int("h", null);
-        if (w <= 0 or h <= 0) return p.fail("w", "w and h must be positive");
-        return .{ .bind = bind, .w = w, .h = h };
+    // nyehehehehehehh
+    fn keybinds(p: *Parser) Error![]const input.Keybind {
+        const t = p.get("keybinds");
+        defer lua.pop(p.l, 1);
+        if (t == lua.LUA_TNIL) return &.{};
+        if (t != lua.LUA_TTABLE) {
+            log("config: keybinds: expected a table like {{ [\"Ctrl-J\"] = function() ... end }}", .{});
+            return error.InvalidConfig;
+        }
+        var out: std.ArrayList(input.Keybind) = .empty;
+        lua.lua_pushnil(p.l);
+        while (lua.lua_next(p.l, -2) != 0) {
+            // avoid breaking lua_next
+            if (lua.lua_type(p.l, -2) != lua.LUA_TSTRING) {
+                log("config: keybinds: keys must be strings like \"Ctrl-J\"", .{});
+                return error.InvalidConfig;
+            }
+            const name = lua.toString(p.l, -2);
+            var kb = input.parseKeybind(name) orelse {
+                log("config: keybinds[\"{s}\"]: unknown key or modifier, use names like \"F4\", \"Ctrl-J\", \"Shift-Mouse4\" or \"*-LeftAlt\"", .{name});
+                return error.InvalidConfig;
+            };
+            if (lua.lua_type(p.l, -1) != lua.LUA_TFUNCTION) {
+                log("config: keybinds[\"{s}\"]: expected a function", .{name});
+                return error.InvalidConfig;
+            }
+            // pops function for lua_next
+            kb.ref = lua.luaL_ref(p.l, lua.LUA_REGISTRYINDEX);
+            try out.append(p.gpa, kb);
+        }
+        return out.toOwnedSlice(p.gpa);
     }
 
     fn resolvePath(p: *Parser, raw: []const u8) Error![:0]const u8 {
@@ -206,7 +231,7 @@ pub fn load() void {
     state = l;
     arena = next;
     current = cfg;
-    log("config loaded: {d} mirrors, {d} images, {d} texts, {d} resolutions", .{ cfg.mirrors.len, cfg.images.len, cfg.texts.len, cfg.resolutions.len });
+    log("config loaded: {d} mirrors, {d} images, {d} texts, {d} keybinds", .{ cfg.mirrors.len, cfg.images.len, cfg.texts.len, cfg.keybinds.len });
 }
 
 fn configDir(buf: []u8) ?[]const u8 {
@@ -238,7 +263,7 @@ fn parse(gpa: std.mem.Allocator, l: *lua.State, dir: []const u8, path: [:0]const
         .mirrors = try p.list(overlay.Mirror, "mirrors", Parser.mirror),
         .images = try p.list(overlay.ImageSpec, "images", Parser.image),
         .texts = try p.list(overlay.Text, "texts", Parser.text),
-        .resolutions = try p.list(input.Resolution, "resolutions", Parser.resolution),
+        .keybinds = try p.keybinds(),
     };
 }
 

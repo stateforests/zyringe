@@ -8,6 +8,8 @@ pub const LUA_TBOOLEAN = 1;
 pub const LUA_TNUMBER = 3;
 pub const LUA_TSTRING = 4;
 pub const LUA_TTABLE = 5;
+pub const LUA_TFUNCTION = 6;
+pub const LUA_REGISTRYINDEX = -10000;
 pub const LUA_GLOBALSINDEX = -10002;
 
 // HACK: loaded at runtime so luajit isn't needed during build, and it's non-fatal if it's missing
@@ -42,6 +44,9 @@ pub var lua_toboolean: *const fn (*State, c_int) callconv(.c) c_int = undefined;
 pub var lua_typename: *const fn (*State, c_int) callconv(.c) [*:0]const u8 = undefined;
 pub var lua_concat: *const fn (*State, c_int) callconv(.c) void = undefined;
 pub var lua_error: *const fn (*State) callconv(.c) noreturn = undefined;
+pub var lua_next: *const fn (*State, c_int) callconv(.c) c_int = undefined;
+pub var lua_pushvalue: *const fn (*State, c_int) callconv(.c) void = undefined;
+pub var luaL_ref: *const fn (*State, c_int) callconv(.c) c_int = undefined;
 pub var luaL_where: *const fn (*State, c_int) callconv(.c) void = undefined;
 pub var luaL_traceback: *const fn (*State, *State, ?[*:0]const u8, c_int) callconv(.c) void = undefined;
 var loaded = false;

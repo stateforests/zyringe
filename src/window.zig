@@ -55,9 +55,24 @@ pub fn setWindowSizeCallback(window: ?*anyopaque, cb: ?SizeCb) callconv(.c) ?Siz
     return prev;
 }
 
+// applied between frames
+pub fn forceResolution(w: c_int, h: c_int) void {
+    pending = .{ .w = w, .h = h };
+}
+
+pub fn resetResolution() void {
+    pending = .{};
+}
+
 pub fn toggleResolution(w: c_int, h: c_int) void {
-    const same = if (res) |r| r.w == w and r.h == h else false;
-    pending = if (same) .{} else .{ .w = w, .h = h };
+    const same = if (targetResolution()) |r| r.w == w and r.h == h else false;
+    if (same) resetResolution() else forceResolution(w, h);
+}
+
+// change waits for next frame, null when not forced
+pub fn targetResolution() ?Size {
+    const p = pending orelse return res;
+    return if (p.w == 0 and p.h == 0) null else p;
 }
 
 pub fn applyPending(window: ?*anyopaque) void {

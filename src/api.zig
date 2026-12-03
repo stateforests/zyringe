@@ -4,6 +4,8 @@ const lua = @import("lua.zig");
 // `zyringe.<group>.<name>`
 // api/<group>.zig defines <name>(...)
 const groups = .{
+    .{ "resolution", @import("api/resolution.zig") },
+    .{ "keys", @import("api/keys.zig") },
     .{ "sys", @import("api/sys.zig") },
 };
 
