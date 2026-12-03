@@ -11,6 +11,7 @@ pub const Config = struct {
     images: []const overlay.ImageSpec = &.{},
     texts: []const overlay.Text = &.{},
     keybinds: []const input.Keybind = &.{},
+    rebinds: []const input.Rebind = &.{},
     mouse: Mouse = .{},
 };
 
@@ -188,7 +189,6 @@ const Parser = struct {
         var out: std.ArrayList(input.Keybind) = .empty;
         lua.lua_pushnil(p.l);
         while (lua.lua_next(p.l, -2) != 0) {
-            // avoid breaking lua_next
             if (lua.lua_type(p.l, -2) != lua.LUA_TSTRING) {
                 log("config: keybinds: keys must be strings", .{});
                 return error.InvalidConfig;
@@ -202,9 +202,42 @@ const Parser = struct {
                 log("config: keybinds[\"{s}\"]: expected a function", .{name});
                 return error.InvalidConfig;
             }
-            // pops function for lua_next
             kb.ref = lua.luaL_ref(p.l, lua.LUA_REGISTRYINDEX);
             try out.append(p.gpa, kb);
+        }
+        return out.toOwnedSlice(p.gpa);
+    }
+
+    fn rebinds(p: *Parser) Error![]const input.Rebind {
+        const t = p.get("rebinds");
+        defer lua.pop(p.l, 1);
+        if (t == lua.LUA_TNIL) return &.{};
+        if (t != lua.LUA_TTABLE) {
+            log("config: rebinds: expected a table", .{});
+            return error.InvalidConfig;
+        }
+        var out: std.ArrayList(input.Rebind) = .empty;
+        lua.lua_pushnil(p.l);
+        while (lua.lua_next(p.l, -2) != 0) {
+            defer lua.pop(p.l, 1);
+            if (lua.lua_type(p.l, -2) != lua.LUA_TSTRING) {
+                log("config: rebinds: expected string keys", .{});
+                return error.InvalidConfig;
+            }
+            const name = lua.toString(p.l, -2);
+            const from = input.bindFromName(name) orelse {
+                log("config: rebinds[\"{s}\"]: unknown key", .{name});
+                return error.InvalidConfig;
+            };
+            if (lua.lua_type(p.l, -1) != lua.LUA_TSTRING) {
+                log("config: rebinds[\"{s}\"]: expected a key name", .{name});
+                return error.InvalidConfig;
+            }
+            const to = input.bindFromName(lua.toString(p.l, -1)) orelse {
+                log("config: rebinds[\"{s}\"]: unknown key \"{s}\"", .{ name, lua.toString(p.l, -1) });
+                return error.InvalidConfig;
+            };
+            try out.append(p.gpa, .{ .from = from, .to = to });
         }
         return out.toOwnedSlice(p.gpa);
     }
@@ -255,7 +288,7 @@ pub fn load() void {
     arena = next;
     current = cfg;
     input.resetMouseSpeed();
-    log("config loaded: {d} mirrors, {d} images, {d} texts, {d} keybinds", .{ cfg.mirrors.len, cfg.images.len, cfg.texts.len, cfg.keybinds.len });
+    log("config loaded: {d} mirrors, {d} images, {d} texts, {d} keybinds, {d} rebinds", .{ cfg.mirrors.len, cfg.images.len, cfg.texts.len, cfg.keybinds.len, cfg.rebinds.len });
 }
 
 fn configDir(buf: []u8) ?[]const u8 {
@@ -288,6 +321,7 @@ fn parse(gpa: std.mem.Allocator, l: *lua.State, dir: []const u8, path: [:0]const
         .images = try p.list(overlay.ImageSpec, "images", Parser.image),
         .texts = try p.list(overlay.Text, "texts", Parser.text),
         .keybinds = try p.keybinds(),
+        .rebinds = try p.rebinds(),
         .mouse = try p.mouse(),
     };
 }

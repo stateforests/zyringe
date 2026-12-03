@@ -5,6 +5,7 @@ const lua = @import("lua.zig");
 
 const RELEASE = 0;
 const PRESS = 1;
+const REPEAT = 2;
 const CURSOR = 0x00033001;
 const CURSOR_DISABLED = 0x00034003;
 const KEY_LAST = 348;
@@ -32,6 +33,7 @@ pub const InputModeFn = *const fn (?*anyopaque, c_int, c_int) callconv(.c) void;
 
 pub const Bind = union(enum) { key: c_int, button: c_int };
 pub const Keybind = struct { bind: Bind, mods: ?c_int, ref: c_int = 0 };
+pub const Rebind = struct { from: Bind, to: Bind };
 
 pub var real_set_key_cb: ?SetKeyCbFn = null;
 pub var real_set_button_cb: ?SetButtonCbFn = null;
@@ -57,6 +59,10 @@ var anchor_game: [2]f64 = .{ 0, 0 };
 var last_real: [2]f64 = .{ 0, 0 };
 var mouse_speed: f64 = 1;
 var game_window: ?*anyopaque = null;
+
+// input rebind mapping
+var rebound_keys: [KEY_LAST + 1]?Bind = @splat(null);
+var rebound_buttons: [MOUSE_BUTTON_LAST + 1]?Bind = @splat(null);
 
 var held_keys: Held(KEY_LAST) = .{};
 var held_buttons: Held(MOUSE_BUTTON_LAST) = .{};
@@ -195,12 +201,19 @@ pub fn setCursorPosCallback(win: ?*anyopaque, cb: ?CursorCb) callconv(.c) ?Curso
 // always query real state so glfw's sticky keys still get cleared
 pub fn getKey(win: ?*anyopaque, key: c_int) callconv(.c) c_int {
     const state = if (real_get_key) |f| f(win, key) else RELEASE;
-    return if (held_keys.has(key)) RELEASE else state;
+    return polled(.{ .key = key }, state, held_keys.has(key));
 }
 
 pub fn getMouseButton(win: ?*anyopaque, button: c_int) callconv(.c) c_int {
     const state = if (real_get_button) |f| f(win, button) else RELEASE;
-    return if (held_buttons.has(button)) RELEASE else state;
+    return polled(.{ .button = button }, state, held_buttons.has(button));
+}
+
+// what game sees when it requests held inputs
+fn polled(bind: Bind, state: c_int, hidden: bool) c_int {
+    if (hidden) return RELEASE;
+    if (reboundSlot(bind)) |slot| if (slot.* != null) return RELEASE;
+    return if (isReboundTarget(bind)) PRESS else state;
 }
 
 pub fn getCursorPos(win: ?*anyopaque, x: ?*f64, y: ?*f64) callconv(.c) void {
@@ -295,18 +308,18 @@ fn findKeybind(bind: Bind, mods: c_int) ?Keybind {
     return any;
 }
 
+// keybinds still see physical inputs
 fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
     const used = action == PRESS and pressed(.{ .key = key }, mods);
     const hidden = held_keys.update(key, action, used);
-    hide_chars = hidden;
-    if (hidden) return;
-    if (game_key_cb) |cb| cb(win, key, scancode, action, mods);
+    // a rebound key's text would be the wrong key's
+    hide_chars = hidden or forward(win, .{ .key = key }, scancode, action, mods);
 }
 
 fn buttonCallback(win: ?*anyopaque, button: c_int, action: c_int, mods: c_int) callconv(.c) void {
     const used = action == PRESS and pressed(.{ .button = button }, mods);
     if (held_buttons.update(button, action, used)) return;
-    if (game_button_cb) |cb| cb(win, button, action, mods);
+    _ = forward(win, .{ .button = button }, 0, action, mods);
 }
 
 fn charCallback(win: ?*anyopaque, codepoint: c_uint) callconv(.c) void {
@@ -316,7 +329,61 @@ fn charCallback(win: ?*anyopaque, codepoint: c_uint) callconv(.c) void {
 
 fn charModsCallback(win: ?*anyopaque, codepoint: c_uint, mods: c_int) callconv(.c) void {
     if (hide_chars) return;
-    if (game_char_mods_cb) |cb| cb(win, codepoint, mods);
+    if (game_char_mods_cb) |cb| cb(win, codepoint, gameMods(mods));
+}
+
+// intercepting key sends for rebind functionality
+fn forward(win: ?*anyopaque, source: Bind, scancode: c_int, action: c_int, mods: c_int) bool {
+    const slot = reboundSlot(source) orelse {
+        emit(win, source, scancode, action, gameMods(mods));
+        return false;
+    };
+    if (action == PRESS) slot.* = findRebind(source);
+    const target = slot.* orelse source;
+    if (action == RELEASE) slot.* = null;
+    const rebound = !std.meta.eql(target, source);
+    // scancode belongs to the physical key
+    emit(win, target, if (rebound) 0 else scancode, action, gameMods(mods));
+    return rebound;
+}
+
+fn emit(win: ?*anyopaque, bind: Bind, scancode: c_int, action: c_int, mods: c_int) void {
+    switch (bind) {
+        .key => |k| if (game_key_cb) |cb| cb(win, k, scancode, action, mods),
+        // mouse buttons have no repeat rate
+        .button => |b| if (action != REPEAT) if (game_button_cb) |cb| cb(win, b, action, mods),
+    }
+}
+
+fn findRebind(source: Bind) ?Bind {
+    for (config.current.rebinds) |r| if (std.meta.eql(r.from, source)) return r.to;
+    return null;
+}
+
+fn reboundSlot(bind: Bind) ?*?Bind {
+    return switch (bind) {
+        .key => |k| if (k >= 0 and k <= KEY_LAST) &rebound_keys[@intCast(k)] else null,
+        .button => |b| if (b >= 0 and b <= MOUSE_BUTTON_LAST) &rebound_buttons[@intCast(b)] else null,
+    };
+}
+
+fn isReboundTarget(bind: Bind) bool {
+    for (rebound_keys) |t| if (t) |target| if (std.meta.eql(target, bind)) return true;
+    for (rebound_buttons) |t| if (t) |target| if (std.meta.eql(target, bind)) return true;
+    return false;
+}
+
+// modifiers as the game should see them
+fn gameMods(mods: c_int) c_int {
+    var m = mods;
+    for (rebound_keys, 0..) |t, source| if (t) |_| {
+        m &= ~modOfKey(@intCast(source));
+    };
+    for (rebound_keys ++ rebound_buttons) |t| if (t) |target| switch (target) {
+        .key => |k| m |= modOfKey(k),
+        .button => {},
+    };
+    return m;
 }
 
 fn realCursorPos(win: ?*anyopaque) [2]f64 {
