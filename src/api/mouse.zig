@@ -2,9 +2,18 @@ const std = @import("std");
 const input = @import("../input.zig");
 const modes = @import("../modes.zig");
 
+pub const functions = .{
+    .{ "locked", locked },
+};
+
 pub const groups = .{
     .{ "speed", speed },
 };
+
+// false in every screen, inventory and chat included
+fn locked() bool {
+    return input.mouse.isCaptured();
+}
 
 const speed = struct {
     pub const functions = .{
