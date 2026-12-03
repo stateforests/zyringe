@@ -153,11 +153,11 @@ const Parser = struct {
     }
 
     fn resolution(p: *Parser) Error!input.Resolution {
-        const key = input.keyFromName(try p.string("key")) orelse return p.fail("key", "unknown key, use names like \"F4\", \"J\" or \"LeftAlt\"");
+        const bind = input.bindFromName(try p.string("key")) orelse return p.fail("key", "unknown key, use names like \"F4\", \"J\", \"LeftAlt\" or \"Mouse4\"");
         const w = try p.int("w", null);
         const h = try p.int("h", null);
         if (w <= 0 or h <= 0) return p.fail("w", "w and h must be positive");
-        return .{ .key = key, .w = w, .h = h };
+        return .{ .bind = bind, .w = w, .h = h };
     }
 
     fn resolvePath(p: *Parser, raw: []const u8) Error![:0]const u8 {
