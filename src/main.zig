@@ -1,52 +1,11 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const render = @import("render.zig");
 const window = @import("window.zig");
-const input = @import("input.zig");
-const GetProcFn = @import("gl.zig").GetProcFn;
+const hooks = @import("hooks.zig");
 
-const RTLD_NEXT: ?*anyopaque = @ptrFromInt(std.math.maxInt(usize));
-const RTLD_DEEPBIND: c_int = 0x8;
-
-const DlsymFn = *const fn (?*anyopaque, [*:0]const u8) callconv(.c) ?*anyopaque;
-const DlopenFn = *const fn (?[*:0]const u8, c_int) callconv(.c) ?*anyopaque;
 const SwapFn = *const fn (?*anyopaque) callconv(.c) void;
 
-extern "c" fn dlvsym(handle: ?*anyopaque, name: [*:0]const u8, version: [*:0]const u8) ?*anyopaque;
-
-var real_dlsym: ?DlsymFn = null;
-var real_swap: ?SwapFn = null;
-var real_get_proc: ?GetProcFn = null;
-var real_glx_gpa: ?GetProcFn = null;
-var real_glx_gpa_arb: ?GetProcFn = null;
-var real_egl_gpa: ?GetProcFn = null;
-
-const glfw_hooks = .{
-    .{ "glfwSwapBuffers", &real_swap, &swapBuffers },
-    .{ "glfwGetProcAddress", &real_get_proc, gpaHook(&real_get_proc) },
-    .{ "glXGetProcAddress", &real_glx_gpa, gpaHook(&real_glx_gpa) },
-    .{ "glXGetProcAddressARB", &real_glx_gpa_arb, gpaHook(&real_glx_gpa_arb) },
-    .{ "eglGetProcAddress", &real_egl_gpa, gpaHook(&real_egl_gpa) },
-    .{ "glfwSetKeyCallback", &input.real_set_key_cb, &input.setKeyCallback },
-    .{ "glfwSetMouseButtonCallback", &input.real_set_button_cb, &input.setMouseButtonCallback },
-    .{ "glfwSetCharCallback", &input.real_set_char_cb, &input.setCharCallback },
-    .{ "glfwSetCharModsCallback", &input.real_set_char_mods_cb, &input.setCharModsCallback },
-    .{ "glfwGetKey", &input.real_get_key, &input.getKey },
-    .{ "glfwGetMouseButton", &input.real_get_button, &input.getMouseButton },
-    .{ "glfwSetCursorPosCallback", &input.real_set_cursor_cb, &input.setCursorPosCallback },
-    .{ "glfwGetCursorPos", &input.real_get_cursor_pos, &input.getCursorPos },
-    .{ "glfwSetCursorPos", &input.real_set_cursor_pos, &input.setCursorPos },
-    .{ "glfwSetInputMode", &input.real_set_input_mode, &input.setInputMode },
-    .{ "glfwGetFramebufferSize", &window.real_get_fb_size, &window.getFramebufferSize },
-    .{ "glfwGetWindowSize", &window.real_get_win_size, &window.getWindowSize },
-    .{ "glfwSetFramebufferSizeCallback", &window.real_set_fb_cb, &window.setFramebufferSizeCallback },
-    .{ "glfwSetWindowSizeCallback", &window.real_set_win_cb, &window.setWindowSizeCallback },
-};
-
-const gl_hooks = .{
-    .{ "glBindFramebuffer", &render.real_bind_fb, &render.bindFramebufferHook },
-    .{ "glBindFramebufferEXT", &render.real_bind_fb_ext, &render.bindFramebufferExtHook },
-};
+pub var real_swap: ?SwapFn = null;
 
 pub fn log(comptime fmt: []const u8, args: anytype) void {
     // 512 -> 4096. i expect to lower this later but i want to keep it this high for lua tracebacks for now
@@ -57,20 +16,6 @@ pub fn log(comptime fmt: []const u8, args: anytype) void {
     _ = std.c.write(2, &buf, w.end + 1);
 }
 
-pub export fn dlsym(handle: ?*anyopaque, name: [*:0]const u8) callconv(.c) ?*anyopaque {
-    const rd = getRealDlsym() orelse return null;
-    const ptr = rd(handle, name) orelse return null;
-    const n = std.mem.span(name);
-    return intercept(glfw_hooks, n, ptr) orelse intercept(gl_hooks, n, ptr) orelse ptr;
-}
-
-pub export fn dlopen(path: ?[*:0]const u8, flags: c_int) callconv(.c) ?*anyopaque {
-    const rd = getRealDlsym() orelse return null;
-    const real: DlopenFn = @ptrCast(@alignCast(rd(RTLD_NEXT, "dlopen") orelse return null));
-    // deepbind would allow libraries to skip hooks
-    return real(path, flags & ~RTLD_DEEPBIND);
-}
-
 fn init() callconv(.c) void {
     log("hello", .{});
 }
@@ -78,42 +23,13 @@ fn init() callconv(.c) void {
 // runs before glfw exists (they are no contact heh)
 export const zyringe_init linksection(".init_array") = &init;
 
-fn intercept(comptime hooks: anytype, name: []const u8, ptr: *anyopaque) ?*anyopaque {
-    inline for (hooks) |h| {
-        if (std.mem.eql(u8, name, h[0])) {
-            const Slot = @typeInfo(@TypeOf(h[1])).pointer.child;
-            @atomicStore(Slot, h[1], @ptrCast(@alignCast(ptr)), .release);
-            return @ptrCast(@constCast(h[2]));
-        }
-    }
-    return null;
-}
-
-fn gpaHook(comptime real: *?GetProcFn) GetProcFn {
-    return &struct {
-        fn hook(name: [*:0]const u8) callconv(.c) ?*anyopaque {
-            const f = @atomicLoad(?GetProcFn, real, .acquire) orelse return null;
-            const ptr = f(name) orelse return null;
-            return intercept(gl_hooks, std.mem.span(name), ptr) orelse ptr;
-        }
-    }.hook;
-}
-
-// get real dlsym through version cuz it was replaced
-fn getRealDlsym() ?DlsymFn {
-    if (@atomicLoad(?DlsymFn, &real_dlsym, .acquire)) |f| return f;
-    const fallback = if (builtin.cpu.arch == .aarch64) "GLIBC_2.17" else "GLIBC_2.2.5";
-    for ([_][*:0]const u8{ "GLIBC_2.34", fallback }) |version| {
-        const p = dlvsym(RTLD_NEXT, "dlsym", version) orelse continue;
-        const f: DlsymFn = @ptrCast(@alignCast(p));
-        @atomicStore(?DlsymFn, &real_dlsym, f, .release);
-        return f;
-    }
-    return null;
+// dlsym and dlopen exports
+comptime {
+    _ = hooks;
 }
 
 fn initRender() void {
-    const gp = real_get_proc orelse {
+    const gp = hooks.real_get_proc orelse {
         render.init_state = .failed;
         return;
     };
@@ -126,7 +42,7 @@ fn initRender() void {
     log("render ready", .{});
 }
 
-fn swapBuffers(win: ?*anyopaque) callconv(.c) void {
+pub fn swapBuffers(win: ?*anyopaque) callconv(.c) void {
     // gl functions only exist after game context fully loads
     if (render.init_state == .pending) initRender();
     const ready = render.init_state == .ready;
