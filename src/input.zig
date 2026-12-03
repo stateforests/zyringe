@@ -51,6 +51,11 @@ var game_char_mods_cb: ?CharModsCb = null;
 var game_cursor_cb: ?CursorCb = null;
 
 var cursor_disabled = false;
+// game sees anchor_game + whole(movement since anchor_real * speed)
+var anchor_real: [2]f64 = .{ 0, 0 };
+var anchor_game: [2]f64 = .{ 0, 0 };
+var last_real: [2]f64 = .{ 0, 0 };
+var mouse_speed: f64 = 1;
 var game_window: ?*anyopaque = null;
 
 var held_keys: Held(KEY_LAST) = .{};
@@ -199,21 +204,43 @@ pub fn getMouseButton(win: ?*anyopaque, button: c_int) callconv(.c) c_int {
 }
 
 pub fn getCursorPos(win: ?*anyopaque, x: ?*f64, y: ?*f64) callconv(.c) void {
-    var pos: [2]f64 = .{ 0, 0 };
-    if (real_get_cursor_pos) |f| f(win, &pos[0], &pos[1]);
-    const off = cursorOffset(win);
-    if (x) |p| p.* = pos[0] - off[0];
-    if (y) |p| p.* = pos[1] - off[1];
+    const game = toGame(win, realCursorPos(win));
+    if (x) |p| p.* = game[0];
+    if (y) |p| p.* = game[1];
 }
 
 pub fn setCursorPos(win: ?*anyopaque, x: f64, y: f64) callconv(.c) void {
-    const off = cursorOffset(win);
+    if (cursor_disabled) {
+        anchor(.{ x, y }, .{ x, y });
+        if (real_set_cursor_pos) |f| f(win, x, y);
+        return;
+    }
+    const off = window.cursorOffset(win);
     if (real_set_cursor_pos) |f| f(win, x + off[0], y + off[1]);
 }
 
 pub fn setInputMode(win: ?*anyopaque, mode: c_int, value: c_int) callconv(.c) void {
-    if (mode == CURSOR) cursor_disabled = value == CURSOR_DISABLED;
     if (real_set_input_mode) |f| f(win, mode, value);
+    if (mode != CURSOR) return;
+    const disabled = value == CURSOR_DISABLED;
+    if (disabled and !cursor_disabled) {
+        const pos = realCursorPos(win);
+        anchor(pos, pos);
+    }
+    cursor_disabled = disabled;
+}
+
+pub fn setMouseSpeed(speed: f64) void {
+    if (cursor_disabled) anchor(last_real, captured(last_real));
+    mouse_speed = speed;
+}
+
+pub fn mouseSpeed() f64 {
+    return mouse_speed;
+}
+
+pub fn resetMouseSpeed() void {
+    setMouseSpeed(config.current.mouse.speed);
 }
 
 // skip keybinds
@@ -231,7 +258,7 @@ pub fn send(bind: Bind) void {
 }
 
 // physically held
-pub fn isDown(bind: Bind) bool {
+pub fn isHeld(bind: Bind) bool {
     const f, const code = switch (bind) {
         .key => |k| .{ real_get_key, k },
         .button => |b| .{ real_get_button, b },
@@ -292,12 +319,43 @@ fn charModsCallback(win: ?*anyopaque, codepoint: c_uint, mods: c_int) callconv(.
     if (game_char_mods_cb) |cb| cb(win, codepoint, mods);
 }
 
-fn cursorOffset(win: ?*anyopaque) [2]f64 {
-    // captured cursor only reports movement so it doesn't need an offset
-    return if (cursor_disabled) .{ 0, 0 } else window.cursorOffset(win);
+fn realCursorPos(win: ?*anyopaque) [2]f64 {
+    var pos: [2]f64 = .{ 0, 0 };
+    if (real_get_cursor_pos) |f| f(win, &pos[0], &pos[1]);
+    return pos;
+}
+
+fn anchor(real: [2]f64, game: [2]f64) void {
+    anchor_real = real;
+    anchor_game = game;
+    last_real = real;
+}
+
+fn toGame(win: ?*anyopaque, real: [2]f64) [2]f64 {
+    if (!cursor_disabled) {
+        const off = window.cursorOffset(win);
+        return .{ real[0] - off[0], real[1] - off[1] };
+    }
+    last_real = real;
+    return captured(real);
+}
+
+// menu is not affected by sensitivity
+fn captured(real: [2]f64) [2]f64 {
+    var game: [2]f64 = undefined;
+    for (&game, real, anchor_real, anchor_game) |*g, r, ar, ag| {
+        g.* = if (mouse_speed == 1) r + (ag - ar) else ag + scale(r - ar);
+    }
+    return game;
+}
+
+// forces whole numbers otherwise boat eye dies in cold blood
+fn scale(moved: f64) f64 {
+    const v = @abs(moved) * mouse_speed;
+    return std.math.copysign(@floor(v + 1e-9), moved);
 }
 
 fn cursorCallback(win: ?*anyopaque, x: f64, y: f64) callconv(.c) void {
-    const off = cursorOffset(win);
-    if (game_cursor_cb) |cb| cb(win, x - off[0], y - off[1]);
+    const game = toGame(win, .{ x, y });
+    if (game_cursor_cb) |cb| cb(win, game[0], game[1]);
 }

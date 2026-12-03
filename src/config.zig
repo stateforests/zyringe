@@ -11,7 +11,10 @@ pub const Config = struct {
     images: []const overlay.ImageSpec = &.{},
     texts: []const overlay.Text = &.{},
     keybinds: []const input.Keybind = &.{},
+    mouse: Mouse = .{},
 };
+
+pub const Mouse = struct { speed: f64 = 1 };
 
 const Error = error{ InvalidConfig, OutOfMemory };
 
@@ -81,7 +84,7 @@ const Parser = struct {
     fn rect(p: *Parser, comptime key: [:0]const u8) Error!overlay.Rect {
         const t = p.get(key);
         defer lua.pop(p.l, 1);
-        if (t != lua.LUA_TTABLE) return p.fail(key, "expected a table like { x = 0, y = 0, w = 100, h = 100 }");
+        if (t != lua.LUA_TTABLE) return p.fail(key, "expected a table");
         p.prefix = key;
         defer p.prefix = "";
         return .{
@@ -96,15 +99,15 @@ const Parser = struct {
         const t = p.get(key);
         defer lua.pop(p.l, 1);
         if (t == lua.LUA_TNIL) return default orelse return p.fail(key, "missing");
-        if (t != lua.LUA_TSTRING) return p.fail(key, "expected a color like \"#ff0000\"");
-        return parseColor(lua.toString(p.l, -1)) orelse return p.fail(key, "expected a color like \"#ff0000\" or \"#ff000080\"");
+        if (t != lua.LUA_TSTRING) return p.fail(key, "expected a color");
+        return parseColor(lua.toString(p.l, -1)) orelse return p.fail(key, "expected a color");
     }
 
     fn size(p: *Parser, comptime key: [:0]const u8) Error![2]gl.Int {
         const t = p.get(key);
         defer lua.pop(p.l, 1);
-        if (t != lua.LUA_TSTRING) return p.fail(key, "expected a size like \"384x16384\"");
-        return parseSize(lua.toString(p.l, -1)) orelse return p.fail(key, "expected a size like \"384x16384\"");
+        if (t != lua.LUA_TSTRING) return p.fail(key, "expected a size");
+        return parseSize(lua.toString(p.l, -1)) orelse return p.fail(key, "expected a size");
     }
 
     fn keys(p: *Parser) Error![]const overlay.Key {
@@ -113,14 +116,14 @@ const Parser = struct {
         if (t == lua.LUA_TNIL) return &.{};
         if (t != lua.LUA_TTABLE) return p.fail("keys", "expected a list");
         const n = lua.lua_objlen(p.l, -1);
-        if (n > overlay.max_keys) return p.fail("keys", "too many keys (at most 8)");
+        if (n > overlay.max_keys) return p.fail("keys", "expected at most 8 keys");
         const out = try p.gpa.alloc(overlay.Key, n);
         p.prefix = "keys";
         defer p.prefix = "";
         for (out, 0..) |*k, i| {
             lua.lua_rawgeti(p.l, -1, @intCast(i + 1));
             defer lua.pop(p.l, 1);
-            if (lua.lua_type(p.l, -1) != lua.LUA_TTABLE) return p.fail("", "expected a table like { match = \"#e446c4\", color = \"#e446c4\" }");
+            if (lua.lua_type(p.l, -1) != lua.LUA_TTABLE) return p.fail("", "expected a table");
             k.* = .{ .match = try p.color("match", null), .color = try p.color("color", null) };
         }
         return out;
@@ -153,13 +156,33 @@ const Parser = struct {
         };
     }
 
+    // sensitivity
+    fn mouse(p: *Parser) Error!Mouse {
+        const t = p.get("mouse");
+        defer lua.pop(p.l, 1);
+        if (t == lua.LUA_TNIL) return .{};
+        if (t != lua.LUA_TTABLE) {
+            log("config: mouse: expected a table", .{});
+            return error.InvalidConfig;
+        }
+        const st = p.get("speed");
+        defer lua.pop(p.l, 1);
+        if (st == lua.LUA_TNIL) return .{};
+        const speed = lua.lua_tonumber(p.l, -1);
+        if (st != lua.LUA_TNUMBER or !(speed > 0) or !std.math.isFinite(speed)) {
+            log("config: mouse.speed: expected a number above 0", .{});
+            return error.InvalidConfig;
+        }
+        return .{ .speed = speed };
+    }
+
     // nyehehehehehehh
     fn keybinds(p: *Parser) Error![]const input.Keybind {
         const t = p.get("keybinds");
         defer lua.pop(p.l, 1);
         if (t == lua.LUA_TNIL) return &.{};
         if (t != lua.LUA_TTABLE) {
-            log("config: keybinds: expected a table like {{ [\"Ctrl-J\"] = function() ... end }}", .{});
+            log("config: keybinds: expected a table", .{});
             return error.InvalidConfig;
         }
         var out: std.ArrayList(input.Keybind) = .empty;
@@ -167,12 +190,12 @@ const Parser = struct {
         while (lua.lua_next(p.l, -2) != 0) {
             // avoid breaking lua_next
             if (lua.lua_type(p.l, -2) != lua.LUA_TSTRING) {
-                log("config: keybinds: keys must be strings like \"Ctrl-J\"", .{});
+                log("config: keybinds: keys must be strings", .{});
                 return error.InvalidConfig;
             }
             const name = lua.toString(p.l, -2);
             var kb = input.parseKeybind(name) orelse {
-                log("config: keybinds[\"{s}\"]: unknown key or modifier, use names like \"F4\", \"Ctrl-J\", \"Shift-Mouse4\" or \"*-LeftAlt\"", .{name});
+                log("config: keybinds[\"{s}\"]: unknown key or modifier", .{name});
                 return error.InvalidConfig;
             };
             if (lua.lua_type(p.l, -1) != lua.LUA_TFUNCTION) {
@@ -231,6 +254,7 @@ pub fn load() void {
     state = l;
     arena = next;
     current = cfg;
+    input.resetMouseSpeed();
     log("config loaded: {d} mirrors, {d} images, {d} texts, {d} keybinds", .{ cfg.mirrors.len, cfg.images.len, cfg.texts.len, cfg.keybinds.len });
 }
 
@@ -264,6 +288,7 @@ fn parse(gpa: std.mem.Allocator, l: *lua.State, dir: []const u8, path: [:0]const
         .images = try p.list(overlay.ImageSpec, "images", Parser.image),
         .texts = try p.list(overlay.Text, "texts", Parser.text),
         .keybinds = try p.keybinds(),
+        .mouse = try p.mouse(),
     };
 }
 

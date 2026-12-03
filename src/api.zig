@@ -3,30 +3,39 @@ const lua = @import("lua.zig");
 
 // `zyringe.<group>.<name>`
 // api/<group>.zig defines <name>(...)
-const groups = .{
-    .{ "resolution", @import("api/resolution.zig") },
-    .{ "keys", @import("api/keys.zig") },
-    .{ "sys", @import("api/sys.zig") },
+// lua functions in `functions` and nested groups in `groups`
+const zyringe = struct {
+    pub const groups = .{
+        .{ "resolution", @import("api/resolution.zig") },
+        .{ "mouse", @import("api/mouse.zig") },
+        .{ "keys", @import("api/keys.zig") },
+        .{ "sys", @import("api/sys.zig") },
+    };
 };
 
 // require("zyringe")
 pub fn register(l: *lua.State) void {
-    lua.lua_createtable(l, 0, groups.len);
-    inline for (groups) |group| {
-        const functions = group[1].functions;
-        lua.lua_createtable(l, 0, functions.len);
-        inline for (functions) |func| {
-            lua.lua_pushcclosure(l, wrap("zyringe." ++ group[0] ++ "." ++ func[0], func[1]), 0);
-            lua.lua_setfield(l, -2, func[0]);
-        }
-        lua.lua_setfield(l, -2, group[0]);
-    }
+    pushGroup(l, "zyringe", zyringe);
     lua.lua_getfield(l, lua.LUA_GLOBALSINDEX, "package");
     lua.lua_getfield(l, -1, "loaded");
     lua.lua_insert(l, -3);
     lua.pop(l, 1);
     lua.lua_setfield(l, -2, "zyringe");
     lua.pop(l, 1);
+}
+
+fn pushGroup(l: *lua.State, comptime path: [:0]const u8, comptime Group: type) void {
+    const functions = if (@hasDecl(Group, "functions")) Group.functions else .{};
+    const groups = if (@hasDecl(Group, "groups")) Group.groups else .{};
+    lua.lua_createtable(l, 0, functions.len + groups.len);
+    inline for (functions) |func| {
+        lua.lua_pushcclosure(l, wrap(path ++ "." ++ func[0], func[1]), 0);
+        lua.lua_setfield(l, -2, func[0]);
+    }
+    inline for (groups) |group| {
+        pushGroup(l, path ++ "." ++ group[0], group[1]);
+        lua.lua_setfield(l, -2, group[0]);
+    }
 }
 
 fn wrap(comptime name: [:0]const u8, comptime f: anytype) lua.CFn {
