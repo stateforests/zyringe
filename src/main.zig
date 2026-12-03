@@ -49,7 +49,8 @@ const gl_hooks = .{
 };
 
 pub fn log(comptime fmt: []const u8, args: anytype) void {
-    var buf: [512]u8 = undefined;
+    // 512 -> 4096. i expect to lower this later but i want to keep it this high for lua tracebacks for now
+    var buf: [4096]u8 = undefined;
     var w: std.Io.Writer = .fixed(buf[0 .. buf.len - 1]);
     w.print("zyringe: " ++ fmt, args) catch {};
     buf[w.end] = '\n';

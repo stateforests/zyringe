@@ -171,6 +171,7 @@ const Parser = struct {
 };
 
 pub var current: Config = .{};
+pub var state: ?*lua.State = null;
 var arena: ?std.heap.ArenaAllocator = null;
 
 pub fn load() void {
@@ -185,15 +186,23 @@ pub fn load() void {
         return;
     };
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const path = std.mem.printSentinel(&path_buf, "{s}/init.lua", .{dir}, 0) catch return;
+    const path = std.mem.printSentinel(&path_buf, "{s}/config.lua", .{dir}, 0) catch return;
 
+    const l = lua.luaL_newstate() orelse {
+        log("config not loaded: out of memory", .{});
+        return;
+    };
     var next = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-    const cfg = parse(next.allocator(), dir, path) catch {
+    const cfg = parse(next.allocator(), l, dir, path) catch {
+        lua.lua_close(l);
         next.deinit();
         log("config not loaded", .{});
         return;
     };
+    // keep old config in the event of failure
+    if (state) |old| lua.lua_close(old);
     if (arena) |a| a.deinit();
+    state = l;
     arena = next;
     current = cfg;
     log("config loaded: {d} mirrors, {d} images, {d} texts, {d} resolutions", .{ cfg.mirrors.len, cfg.images.len, cfg.texts.len, cfg.resolutions.len });
@@ -207,17 +216,18 @@ fn configDir(buf: []u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}/.config/zyringe", .{std.mem.span(home)}) catch null;
 }
 
-fn parse(gpa: std.mem.Allocator, dir: []const u8, path: [:0]const u8) Error!Config {
-    const l = lua.luaL_newstate() orelse return error.OutOfMemory;
-    defer lua.lua_close(l);
+fn parse(gpa: std.mem.Allocator, l: *lua.State, dir: []const u8, path: [:0]const u8) Error!Config {
     lua.luaL_openlibs(l);
+    lua.addSearchPath(l, dir);
 
-    if (lua.luaL_loadfile(l, path) != 0 or lua.lua_pcall(l, 0, 1, 0) != 0) {
+    if (lua.luaL_loadfile(l, path) != 0) {
         log("config: {s}", .{lua.toString(l, -1)});
         return error.InvalidConfig;
     }
+    if (!lua.call(l, 0, 1)) return error.InvalidConfig;
+    defer lua.pop(l, 1);
     if (lua.lua_type(l, -1) != lua.LUA_TTABLE) {
-        log("config: init.lua must return a table", .{});
+        log("config: config.lua must return a table", .{});
         return error.InvalidConfig;
     }
 
