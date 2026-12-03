@@ -5,6 +5,7 @@ pub const bind = @import("input/bind.zig");
 pub const keybinds = @import("input/keybinds.zig");
 pub const rebinds = @import("input/rebinds.zig");
 pub const mouse = @import("input/mouse.zig");
+pub const repeat = @import("input/repeat.zig");
 pub const Bind = bind.Bind;
 
 pub const RELEASE = 0;
@@ -175,8 +176,18 @@ pub fn isHeld(which: Bind) bool {
     return get(game_window, code) == PRESS;
 }
 
-// keybinds still see physical inputs
+// once per frame
+pub fn update() void {
+    while (repeat.next()) |r| keyEvent(game_window, r.key, r.scancode, REPEAT, r.mods);
+}
+
 fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
+    if (action == REPEAT and repeat.active()) return;
+    repeat.track(key, scancode, action, mods);
+    keyEvent(win, key, scancode, action, mods);
+}
+
+fn keyEvent(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) void {
     const used = action == PRESS and keybinds.run(.{ .key = key }, mods);
     const hidden = held_keys.update(key, action, used);
     // a rebound key's text would be the wrong key's

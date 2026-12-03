@@ -40,6 +40,7 @@ pub fn globals(gpa: std.mem.Allocator, l: *lua.State, dir: []const u8) Error!con
     };
     return .{
         .mouse = .{ .speed = (try p.speed()) orelse 1 },
+        .keys = try p.keys(),
         .modes = try p.modes(defs),
         .keybinds = try p.keybinds(),
         .rebinds = try p.rebinds(),
@@ -208,12 +209,21 @@ const Parser = struct {
         defer lua.pop(p.l, 1);
         if (t == lua.LUA_TNIL) return null;
         if (t != lua.LUA_TTABLE) return p.fail("mouse", "expected a table");
-        const st = p.get("speed");
+        const old = p.enter("mouse", .{});
+        defer p.leave(old);
+        return p.positive("speed");
+    }
+
+    fn keys(p: *Parser) Error!config.Keys {
+        const t = p.get("keys");
         defer lua.pop(p.l, 1);
-        if (st == lua.LUA_TNIL) return null;
-        const v = lua.lua_tonumber(p.l, -1);
-        if (st != lua.LUA_TNUMBER or !(v > 0) or !std.math.isFinite(v)) return p.fail("mouse.speed", "expected a number above 0");
-        return v;
+        if (t == lua.LUA_TNIL) return .{};
+        if (t != lua.LUA_TTABLE) return p.fail("keys", "expected a table");
+        const old = p.enter("keys", .{});
+        defer p.leave(old);
+        const k: config.Keys = .{ .repeat_rate = try p.positive("repeat_rate"), .repeat_delay = try p.positive("repeat_delay") };
+        if ((k.repeat_rate == null) != (k.repeat_delay == null)) return p.fail("", "repeat_rate and repeat_delay go together");
+        return k;
     }
 
     fn recolors(p: *Parser, base: []const overlay.Recolor) Error![]const overlay.Recolor {
@@ -273,6 +283,16 @@ const Parser = struct {
         const s: Size = .{ .w = try p.int("w", null), .h = try p.int("h", null) };
         if (s.w < 1 or s.h < 1 or s.w > max_size or s.h > max_size) return p.fail("", "expected a size between 1 and 16384");
         return s;
+    }
+
+    // null when not set
+    fn positive(p: *Parser, comptime key: [:0]const u8) Error!?f64 {
+        const t = p.get(key);
+        defer lua.pop(p.l, 1);
+        if (t == lua.LUA_TNIL) return null;
+        const v = lua.lua_tonumber(p.l, -1);
+        if (t != lua.LUA_TNUMBER or !(v > 0) or !std.math.isFinite(v)) return p.fail(key, "expected a number above 0");
+        return v;
     }
 
     fn number(p: *Parser, comptime key: [:0]const u8, base: ?f64) Error!f64 {

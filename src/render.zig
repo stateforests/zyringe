@@ -2,6 +2,7 @@ const hooks = @import("hooks.zig");
 const config = @import("config.zig");
 const modes = @import("modes.zig");
 const events = @import("events.zig");
+const input = @import("input.zig");
 const log = @import("main.zig").log;
 pub const gl = @import("render/gl.zig");
 pub const window = @import("render/window.zig");
@@ -97,6 +98,7 @@ pub fn swapBuffers(win: ?*anyopaque) callconv(.c) void {
     if (ready) {
         modes.applyPending();
         window.applyPending(win);
+        input.update();
         events.update();
     }
 }

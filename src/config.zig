@@ -11,6 +11,7 @@ const log = @import("main.zig").log;
 
 pub const Config = struct {
     mouse: Mouse = .{},
+    keys: Keys = .{},
     // always has one called normal
     modes: []const Mode = &.{.{ .name = "normal" }},
     keybinds: []const input.keybinds.Keybind = &.{},
@@ -18,6 +19,7 @@ pub const Config = struct {
 };
 
 pub const Mouse = struct { speed: f64 = 1 };
+pub const Keys = struct { repeat_rate: ?f64 = null, repeat_delay: ?f64 = null };
 
 pub const Mode = struct {
     name: []const u8,
