@@ -1,10 +1,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const main = @import("main.zig");
 const render = @import("render.zig");
-const window = @import("window.zig");
+const window = render.window;
 const input = @import("input.zig");
-const GetProcFn = @import("gl.zig").GetProcFn;
+const GetProcFn = render.gl.GetProcFn;
 
 const RTLD_NEXT: ?*anyopaque = @ptrFromInt(std.math.maxInt(usize));
 const RTLD_DEEPBIND: c_int = 0x8;
@@ -21,7 +20,7 @@ var real_glx_gpa_arb: ?GetProcFn = null;
 var real_egl_gpa: ?GetProcFn = null;
 
 const glfw_hooks = .{
-    .{ "glfwSwapBuffers", &main.real_swap, &main.swapBuffers },
+    .{ "glfwSwapBuffers", &render.real_swap, &render.swapBuffers },
     .{ "glfwGetProcAddress", &real_get_proc, gpaHook(&real_get_proc) },
     .{ "glXGetProcAddress", &real_glx_gpa, gpaHook(&real_glx_gpa) },
     .{ "glXGetProcAddressARB", &real_glx_gpa_arb, gpaHook(&real_glx_gpa_arb) },
@@ -42,8 +41,8 @@ const glfw_hooks = .{
     .{ "glfwSetWindowSizeCallback", &window.real_set_win_cb, &window.setWindowSizeCallback },
 };
 const gl_hooks = .{
-    .{ "glBindFramebuffer", &render.real_bind_fb, &render.bindFramebufferHook },
-    .{ "glBindFramebufferEXT", &render.real_bind_fb_ext, &render.bindFramebufferExtHook },
+    .{ "glBindFramebuffer", &render.resolution.real_bind_fb, &render.resolution.bindFramebufferHook },
+    .{ "glBindFramebufferEXT", &render.resolution.real_bind_fb_ext, &render.resolution.bindFramebufferExtHook },
 };
 
 pub export fn dlsym(handle: ?*anyopaque, name: [*:0]const u8) callconv(.c) ?*anyopaque {

@@ -1,5 +1,5 @@
 const std = @import("std");
-const log = @import("main.zig").log;
+const log = @import("../main.zig").log;
 
 pub const Enum = c_uint;
 pub const Int = c_int;

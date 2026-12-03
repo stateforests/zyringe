@@ -1,4 +1,4 @@
-const window = @import("../window.zig");
+const window = @import("../render.zig").window;
 
 pub const functions = .{
     .{ "set", set },

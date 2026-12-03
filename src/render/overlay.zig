@@ -1,7 +1,7 @@
 const std = @import("std");
 const gl = @import("gl.zig");
-const log = @import("main.zig").log;
-const config = @import("config.zig");
+const log = @import("../main.zig").log;
+const config = @import("../config.zig");
 
 pub const max_keys = 8;
 const font_cols = 16;

@@ -14,5 +14,5 @@ fn isHeld(name: []const u8) !bool {
 }
 
 fn bind(name: []const u8) !input.Bind {
-    return input.bindFromName(name) orelse error.@"unknown key";
+    return input.bind.fromName(name) orelse error.@"unknown key";
 }

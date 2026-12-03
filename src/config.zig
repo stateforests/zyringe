@@ -1,17 +1,18 @@
 const std = @import("std");
-const gl = @import("gl.zig");
+const render = @import("render.zig");
+const gl = render.gl;
 const input = @import("input.zig");
 const lua = @import("lua.zig");
 const api = @import("api.zig");
-const overlay = @import("overlay.zig");
+const overlay = render.overlay;
 const log = @import("main.zig").log;
 
 pub const Config = struct {
     mirrors: []const overlay.Mirror = &.{},
     images: []const overlay.ImageSpec = &.{},
     texts: []const overlay.Text = &.{},
-    keybinds: []const input.Keybind = &.{},
-    rebinds: []const input.Rebind = &.{},
+    keybinds: []const input.keybinds.Keybind = &.{},
+    rebinds: []const input.rebinds.Rebind = &.{},
     mouse: Mouse = .{},
 };
 
@@ -178,7 +179,7 @@ const Parser = struct {
     }
 
     // nyehehehehehehh
-    fn keybinds(p: *Parser) Error![]const input.Keybind {
+    fn keybinds(p: *Parser) Error![]const input.keybinds.Keybind {
         const t = p.get("keybinds");
         defer lua.pop(p.l, 1);
         if (t == lua.LUA_TNIL) return &.{};
@@ -186,7 +187,7 @@ const Parser = struct {
             log("config: keybinds: expected a table", .{});
             return error.InvalidConfig;
         }
-        var out: std.ArrayList(input.Keybind) = .empty;
+        var out: std.ArrayList(input.keybinds.Keybind) = .empty;
         lua.lua_pushnil(p.l);
         while (lua.lua_next(p.l, -2) != 0) {
             if (lua.lua_type(p.l, -2) != lua.LUA_TSTRING) {
@@ -194,7 +195,7 @@ const Parser = struct {
                 return error.InvalidConfig;
             }
             const name = lua.toString(p.l, -2);
-            var kb = input.parseKeybind(name) orelse {
+            var kb = input.keybinds.parse(name) orelse {
                 log("config: keybinds[\"{s}\"]: unknown key or modifier", .{name});
                 return error.InvalidConfig;
             };
@@ -208,7 +209,7 @@ const Parser = struct {
         return out.toOwnedSlice(p.gpa);
     }
 
-    fn rebinds(p: *Parser) Error![]const input.Rebind {
+    fn rebinds(p: *Parser) Error![]const input.rebinds.Rebind {
         const t = p.get("rebinds");
         defer lua.pop(p.l, 1);
         if (t == lua.LUA_TNIL) return &.{};
@@ -216,7 +217,7 @@ const Parser = struct {
             log("config: rebinds: expected a table", .{});
             return error.InvalidConfig;
         }
-        var out: std.ArrayList(input.Rebind) = .empty;
+        var out: std.ArrayList(input.rebinds.Rebind) = .empty;
         lua.lua_pushnil(p.l);
         while (lua.lua_next(p.l, -2) != 0) {
             defer lua.pop(p.l, 1);
@@ -225,7 +226,7 @@ const Parser = struct {
                 return error.InvalidConfig;
             }
             const name = lua.toString(p.l, -2);
-            const from = input.bindFromName(name) orelse {
+            const from = input.bind.fromName(name) orelse {
                 log("config: rebinds[\"{s}\"]: unknown key", .{name});
                 return error.InvalidConfig;
             };
@@ -233,7 +234,7 @@ const Parser = struct {
                 log("config: rebinds[\"{s}\"]: expected a key name", .{name});
                 return error.InvalidConfig;
             }
-            const to = input.bindFromName(lua.toString(p.l, -1)) orelse {
+            const to = input.bind.fromName(lua.toString(p.l, -1)) orelse {
                 log("config: rebinds[\"{s}\"]: unknown key \"{s}\"", .{ name, lua.toString(p.l, -1) });
                 return error.InvalidConfig;
             };
@@ -287,7 +288,7 @@ pub fn load() void {
     state = l;
     arena = next;
     current = cfg;
-    input.resetMouseSpeed();
+    input.mouse.resetSpeed();
     log("config loaded: {d} mirrors, {d} images, {d} texts, {d} keybinds, {d} rebinds", .{ cfg.mirrors.len, cfg.images.len, cfg.texts.len, cfg.keybinds.len, cfg.rebinds.len });
 }
 

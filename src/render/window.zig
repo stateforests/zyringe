@@ -1,5 +1,5 @@
-const render = @import("render.zig");
-const log = @import("main.zig").log;
+const resolution = @import("resolution.zig");
+const log = @import("../main.zig").log;
 
 pub const Size = struct { w: c_int = 0, h: c_int = 0 };
 pub const SizeFn = *const fn (?*anyopaque, ?*c_int, ?*c_int) callconv(.c) void;
@@ -78,7 +78,7 @@ pub fn targetResolution() ?Size {
 pub fn applyPending(window: ?*anyopaque) void {
     const p = pending orelse return;
     pending = null;
-    render.setResolution(p.w, p.h) catch |err| {
+    resolution.set(p.w, p.h) catch |err| {
         log("can't set resolution {d}x{d}: {s}", .{ p.w, p.h, @errorName(err) });
         return;
     };
