@@ -14,6 +14,8 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             // note to self: never do ub checks in vendored c
             .sanitize_c = .off,
+            // for luajit errors to unwind
+            .unwind_tables = .async,
         }),
     });
     lib.root_module.addIncludePath(b.path("vendor"));

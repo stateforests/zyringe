@@ -1,7 +1,9 @@
 const std = @import("std");
 const main = @import("main.zig");
 
+pub const LUA_TNONE = -1;
 pub const LUA_TNIL = 0;
+pub const LUA_TBOOLEAN = 1;
 pub const LUA_TNUMBER = 3;
 pub const LUA_TSTRING = 4;
 pub const LUA_TTABLE = 5;
@@ -31,6 +33,15 @@ pub var lua_remove: *const fn (*State, c_int) callconv(.c) void = undefined;
 pub var lua_pushcclosure: *const fn (*State, CFn, c_int) callconv(.c) void = undefined;
 pub var lua_pushlstring: *const fn (*State, [*]const u8, usize) callconv(.c) void = undefined;
 pub var lua_setfield: *const fn (*State, c_int, [*:0]const u8) callconv(.c) void = undefined;
+pub var lua_createtable: *const fn (*State, c_int, c_int) callconv(.c) void = undefined;
+pub var lua_pushnumber: *const fn (*State, f64) callconv(.c) void = undefined;
+pub var lua_pushboolean: *const fn (*State, c_int) callconv(.c) void = undefined;
+pub var lua_pushnil: *const fn (*State) callconv(.c) void = undefined;
+pub var lua_toboolean: *const fn (*State, c_int) callconv(.c) c_int = undefined;
+pub var lua_typename: *const fn (*State, c_int) callconv(.c) [*:0]const u8 = undefined;
+pub var lua_concat: *const fn (*State, c_int) callconv(.c) void = undefined;
+pub var lua_error: *const fn (*State) callconv(.c) noreturn = undefined;
+pub var luaL_where: *const fn (*State, c_int) callconv(.c) void = undefined;
 pub var luaL_traceback: *const fn (*State, *State, ?[*:0]const u8, c_int) callconv(.c) void = undefined;
 var loaded = false;
 
@@ -81,6 +92,10 @@ pub fn addSearchPath(l: *State, dir: []const u8) void {
 
 pub fn pop(l: *State, n: c_int) void {
     lua_settop(l, -n - 1);
+}
+
+pub fn typeName(l: *State, idx: c_int) []const u8 {
+    return std.mem.span(lua_typename(l, lua_type(l, idx)));
 }
 
 pub fn toString(l: *State, idx: c_int) []const u8 {

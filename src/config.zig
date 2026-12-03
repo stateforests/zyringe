@@ -2,6 +2,7 @@ const std = @import("std");
 const gl = @import("gl.zig");
 const input = @import("input.zig");
 const lua = @import("lua.zig");
+const api = @import("api.zig");
 const overlay = @import("overlay.zig");
 const log = @import("main.zig").log;
 
@@ -219,6 +220,7 @@ fn configDir(buf: []u8) ?[]const u8 {
 fn parse(gpa: std.mem.Allocator, l: *lua.State, dir: []const u8, path: [:0]const u8) Error!Config {
     lua.luaL_openlibs(l);
     lua.addSearchPath(l, dir);
+    api.register(l);
 
     if (lua.luaL_loadfile(l, path) != 0) {
         log("config: {s}", .{lua.toString(l, -1)});
