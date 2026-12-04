@@ -1,5 +1,5 @@
 const std = @import("std");
-const log = @import("../main.zig").log;
+const log = std.log.scoped(.render);
 
 pub const Enum = c_uint;
 pub const Int = c_int;
@@ -65,6 +65,11 @@ pub const COLOR_WRITEMASK = 0x0C23;
 
 pub const GetProcFn = *const fn ([*:0]const u8) callconv(.c) ?*anyopaque;
 
+// id is 0 when there is none
+pub const Texture = struct { id: Uint = 0, width: Int = 0, height: Int = 0 };
+
+// named without their gl prefix and filled in by load
+
 pub var getError: *const fn () callconv(.c) Enum = undefined;
 pub var getString: *const fn (Enum) callconv(.c) ?[*:0]const u8 = undefined;
 pub var getIntegerv: *const fn (Enum, [*]Int) callconv(.c) void = undefined;
@@ -125,92 +130,96 @@ pub var colorMask: *const fn (u8, u8, u8, u8) callconv(.c) void = undefined;
 pub var getFloatv: *const fn (Enum, [*]f32) callconv(.c) void = undefined;
 pub var getBooleanv: *const fn (Enum, [*]u8) callconv(.c) void = undefined;
 
-pub fn load(gp: GetProcFn) error{MissingFunction}!void {
+// fills every function pointer above with gl ++ its name
+pub fn load(get_proc_address: GetProcFn) error{MissingFunction}!void {
     const self = @This();
     inline for (@typeInfo(self).@"struct".decl_names) |name| {
-        if (comptime @import("../hooks.zig").isFnPtr(@TypeOf(@field(self, name)))) {
-            const sym = comptime "gl" ++ [_]u8{std.ascii.toUpper(name[0])} ++ name[1..];
-            const p = gp(sym) orelse {
-                log("missing {s}", .{sym});
+        if (comptime @import("../hooks.zig").isFunctionPointer(@TypeOf(@field(self, name)))) {
+            const symbol_name = comptime "gl" ++ [_]u8{std.ascii.toUpper(name[0])} ++ name[1..];
+            const symbol = get_proc_address(symbol_name) orelse {
+                log.err("missing {s}", .{symbol_name});
                 return error.MissingFunction;
             };
-            @field(self, name) = @ptrCast(@alignCast(p));
+            @field(self, name) = @ptrCast(@alignCast(symbol));
         }
     }
 }
 
+// core contexts need the newer shaders
 pub fn isCore() bool {
-    const ver = std.mem.span(getString(VERSION) orelse return false);
-    log("GL {s}", .{ver});
-    if (ver.len < 3 or ver[0] < '3' or (ver[0] == '3' and ver[2] < '2')) return false;
+    const version = std.mem.span(getString(VERSION) orelse return false);
+    log.info("gl {s}", .{version});
+    if (version.len < 3 or version[0] < '3' or (version[0] == '3' and version[2] < '2')) return false;
     const mask = getInt(CONTEXT_PROFILE_MASK);
+    // older contexts error on the query
     _ = getError();
     return mask & 1 != 0;
 }
 
-pub fn getInt(pname: Enum) Int {
-    var v: Int = 0;
-    getIntegerv(pname, @ptrCast(&v));
-    return v;
+pub fn getInt(name: Enum) Int {
+    var value: Int = 0;
+    getIntegerv(name, @ptrCast(&value));
+    return value;
 }
 
-pub fn getUint(pname: Enum) Uint {
-    return @intCast(getInt(pname));
+pub fn getUint(name: Enum) Uint {
+    return @intCast(getInt(name));
 }
 
-pub fn enabled(cap: Enum) bool {
-    return isEnabled(cap) != 0;
+pub fn enabled(capability: Enum) bool {
+    return isEnabled(capability) != 0;
 }
 
-pub fn setEnabled(cap: Enum, on: bool) void {
-    if (on) enable(cap) else disable(cap);
+pub fn setEnabled(capability: Enum, on: bool) void {
+    if (on) enable(capability) else disable(capability);
 }
 
-pub fn create(gen: *const fn (Int, [*]Uint) callconv(.c) void) Uint {
+pub fn create(generate: *const fn (Int, [*]Uint) callconv(.c) void) Uint {
     var id: Uint = 0;
-    gen(1, @ptrCast(&id));
+    generate(1, @ptrCast(&id));
     return id;
 }
 
-pub fn destroy(del: *const fn (Int, [*]const Uint) callconv(.c) void, id: *Uint) void {
-    if (id.* != 0) del(1, @ptrCast(id));
+pub fn destroy(delete: *const fn (Int, [*]const Uint) callconv(.c) void, id: *Uint) void {
+    if (id.* != 0) delete(1, @ptrCast(id));
     id.* = 0;
 }
 
-pub fn compile(vs_src: [*:0]const u8, fs_src: [*:0]const u8, attribs: []const [*:0]const u8) !Uint {
-    const vs = try buildShader(VERTEX_SHADER, vs_src);
-    defer deleteShader(vs);
-    const fs = try buildShader(FRAGMENT_SHADER, fs_src);
-    defer deleteShader(fs);
+// attributes are bound to locations in order
+pub fn compileProgram(vertex_source: [*:0]const u8, fragment_source: [*:0]const u8, attributes: []const [*:0]const u8) !Uint {
+    const vertex_shader = try buildShader(VERTEX_SHADER, vertex_source);
+    defer deleteShader(vertex_shader);
+    const fragment_shader = try buildShader(FRAGMENT_SHADER, fragment_source);
+    defer deleteShader(fragment_shader);
 
-    const p = createProgram();
-    attachShader(p, vs);
-    attachShader(p, fs);
-    for (attribs, 0..) |name, i| bindAttribLocation(p, @intCast(i), name);
-    linkProgram(p);
-    var ok: Int = 0;
-    getProgramiv(p, LINK_STATUS, &ok);
-    if (ok != 0) return p;
+    const program = createProgram();
+    attachShader(program, vertex_shader);
+    attachShader(program, fragment_shader);
+    for (attributes, 0..) |name, index| bindAttribLocation(program, @intCast(index), name);
+    linkProgram(program);
+    var status: Int = 0;
+    getProgramiv(program, LINK_STATUS, &status);
+    if (status != 0) return program;
 
-    var buf: [512]u8 = undefined;
-    var len: Int = 0;
-    getProgramInfoLog(p, buf.len, &len, &buf);
-    log("program link failed: {s}", .{buf[0..@intCast(len)]});
+    var buffer: [512]u8 = undefined;
+    var length: Int = 0;
+    getProgramInfoLog(program, buffer.len, &length, &buffer);
+    log.err("shader link failed, {s}", .{buffer[0..@intCast(length)]});
     return error.ProgramLink;
 }
 
-fn buildShader(kind: Enum, src: [*:0]const u8) !Uint {
-    const sh = createShader(kind);
-    shaderSource(sh, 1, @ptrCast(&src), null);
-    compileShader(sh);
-    var ok: Int = 0;
-    getShaderiv(sh, COMPILE_STATUS, &ok);
-    if (ok != 0) return sh;
+fn buildShader(kind: Enum, source: [*:0]const u8) !Uint {
+    const shader = createShader(kind);
+    shaderSource(shader, 1, @ptrCast(&source), null);
+    compileShader(shader);
+    var status: Int = 0;
+    getShaderiv(shader, COMPILE_STATUS, &status);
+    if (status != 0) return shader;
 
-    var buf: [512]u8 = undefined;
-    var len: Int = 0;
-    getShaderInfoLog(sh, buf.len, &len, &buf);
-    log("shader compile failed: {s}", .{buf[0..@intCast(len)]});
-    deleteShader(sh);
+    var buffer: [512]u8 = undefined;
+    var length: Int = 0;
+    getShaderInfoLog(shader, buffer.len, &length, &buffer);
+    log.err("shader compile failed, {s}", .{buffer[0..@intCast(length)]});
+    deleteShader(shader);
     return error.ShaderCompile;
 }

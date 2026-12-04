@@ -1,19 +1,21 @@
 const std = @import("std");
 const input = @import("../input.zig");
-const bind = @import("bind.zig");
+const bind_module = @import("bind.zig");
 const config = @import("../config.zig");
-const Bind = bind.Bind;
+const lua = @import("../lua.zig");
+const Bind = bind_module.Bind;
 
 pub const Rebind = struct { from: Bind, to: Bind };
 
 pub const max_override = 64;
 
+// set from lua until reset or the next config reload
 var override: ?[]const Rebind = null;
-var override_buf: [max_override]Rebind = undefined;
+var override_buffer: [max_override]Rebind = undefined;
 
-// input rebind mapping
-var rebound_keys: [bind.KEY_LAST + 1]?Bind = @splat(null);
-var rebound_buttons: [bind.MOUSE_BUTTON_LAST + 1]?Bind = @splat(null);
+// what each held input was rebound to when it was pressed
+var held_keys: [bind_module.KEY_LAST + 1]?Bind = @splat(null);
+var held_buttons: [bind_module.MOUSE_BUTTON_LAST + 1]?Bind = @splat(null);
 
 // where an input goes, picked on press so its repeats and release follow
 pub fn route(source: Bind, action: c_int) Bind {
@@ -25,52 +27,69 @@ pub fn route(source: Bind, action: c_int) Bind {
 }
 
 // held and rebound away from itself
-pub fn isSource(which: Bind) bool {
-    const slot = slotOf(which) orelse return false;
+pub fn isSource(bind: Bind) bool {
+    const slot = slotOf(bind) orelse return false;
     return slot.* != null;
 }
 
-pub fn isTarget(which: Bind) bool {
-    for (rebound_keys) |t| if (t) |target| if (std.meta.eql(target, which)) return true;
-    for (rebound_buttons) |t| if (t) |target| if (std.meta.eql(target, which)) return true;
+pub fn isTarget(bind: Bind) bool {
+    for (held_keys) |slot| if (slot) |target| if (std.meta.eql(target, bind)) return true;
+    for (held_buttons) |slot| if (slot) |target| if (std.meta.eql(target, bind)) return true;
     return false;
 }
 
 // modifiers as the game should see them
-pub fn gameMods(mods: c_int) c_int {
-    var m = mods;
-    for (rebound_keys, 0..) |t, source| if (t) |_| {
-        m &= ~bind.modOfKey(@intCast(source));
+pub fn gameModifiers(modifiers: c_int) c_int {
+    var result = modifiers;
+    for (held_keys, 0..) |slot, source| if (slot) |_| {
+        result &= ~bind_module.modifierOfKey(@intCast(source));
     };
-    for (rebound_keys ++ rebound_buttons) |t| if (t) |target| switch (target) {
-        .key => |k| m |= bind.modOfKey(k),
+    for (held_keys ++ held_buttons) |slot| if (slot) |target| switch (target) {
+        .key => |key| result |= bind_module.modifierOfKey(key),
         .button => {},
     };
-    return m;
+    return result;
 }
 
-// null goes back to the config og
-pub fn set(list: ?[]const Rebind) void {
-    const l = list orelse {
+// null goes back to the config's
+pub fn setOverride(list: ?[]const Rebind) void {
+    const rebinds = list orelse {
         override = null;
         return;
     };
-    @memcpy(override_buf[0..l.len], l);
-    override = override_buf[0..l.len];
+    @memcpy(override_buffer[0..rebinds.len], rebinds);
+    override = override_buffer[0..rebinds.len];
 }
 
-pub fn reload() void {
-    override = null;
+pub fn current() []const Rebind {
+    return override orelse config.current.rebinds;
+}
+
+// reads the pair lua_next left on the stack and sets bad_name to whatever failed
+pub fn read(state: *lua.State, bad_name: *[]const u8) error{ NotAName, UnknownKey }!Rebind {
+    return .{ .from = try readSide(state, -2, bad_name), .to = try readSide(state, -1, bad_name) };
+}
+
+fn readSide(state: *lua.State, index: c_int, bad_name: *[]const u8) error{ NotAName, UnknownKey }!Bind {
+    if (lua.lua_type(state, index) != lua.LUA_TSTRING) {
+        bad_name.* = lua.typeName(state, index);
+        return error.NotAName;
+    }
+    const text = lua.toString(state, index);
+    return bind_module.fromName(text) orelse {
+        bad_name.* = text;
+        return error.UnknownKey;
+    };
 }
 
 fn find(source: Bind) ?Bind {
-    for (override orelse config.current.rebinds) |r| if (std.meta.eql(r.from, source)) return r.to;
+    for (current()) |rebind| if (std.meta.eql(rebind.from, source)) return rebind.to;
     return null;
 }
 
-fn slotOf(which: Bind) ?*?Bind {
-    return switch (which) {
-        .key => |k| if (k >= 0 and k <= bind.KEY_LAST) &rebound_keys[@intCast(k)] else null,
-        .button => |b| if (b >= 0 and b <= bind.MOUSE_BUTTON_LAST) &rebound_buttons[@intCast(b)] else null,
+fn slotOf(bind: Bind) ?*?Bind {
+    return switch (bind) {
+        .key => |key| if (key >= 0 and key <= bind_module.KEY_LAST) &held_keys[@intCast(key)] else null,
+        .button => |button| if (button >= 0 and button <= bind_module.MOUSE_BUTTON_LAST) &held_buttons[@intCast(button)] else null,
     };
 }

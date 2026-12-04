@@ -1,7 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const render = @import("render.zig");
-const window = render.window;
+const resolution = render.resolution;
 const input = @import("input.zig");
 const clipboard = @import("clipboard.zig");
 const GetProcFn = render.gl.GetProcFn;
@@ -14,100 +14,104 @@ const DlopenFn = *const fn (?[*:0]const u8, c_int) callconv(.c) ?*anyopaque;
 
 extern "c" fn dlvsym(handle: ?*anyopaque, name: [*:0]const u8, version: [*:0]const u8) ?*anyopaque;
 
-var real_dlsym: ?DlsymFn = null;
-pub var real_get_proc: ?GetProcFn = null;
-var real_glx_gpa: ?GetProcFn = null;
-var real_glx_gpa_arb: ?GetProcFn = null;
-var real_egl_gpa: ?GetProcFn = null;
+pub var real_get_proc_address: ?GetProcFn = null;
 
-const glfw_hooks = .{
-    .{ "glfwSwapBuffers", &render.real_swap, &render.swapBuffers },
-    .{ "glfwGetProcAddress", &real_get_proc, gpaHook(&real_get_proc) },
-    .{ "glXGetProcAddress", &real_glx_gpa, gpaHook(&real_glx_gpa) },
-    .{ "glXGetProcAddressARB", &real_glx_gpa_arb, gpaHook(&real_glx_gpa_arb) },
-    .{ "eglGetProcAddress", &real_egl_gpa, gpaHook(&real_egl_gpa) },
-    .{ "glfwSetKeyCallback", &input.real_set_key_cb, &input.setKeyCallback },
-    .{ "glfwSetMouseButtonCallback", &input.real_set_button_cb, &input.setMouseButtonCallback },
-    .{ "glfwSetCharCallback", &input.real_set_char_cb, &input.setCharCallback },
-    .{ "glfwSetCharModsCallback", &input.real_set_char_mods_cb, &input.setCharModsCallback },
+var real_dlsym: ?DlsymFn = null;
+var real_glx_get_proc_address: ?GetProcFn = null;
+var real_glx_get_proc_address_arb: ?GetProcFn = null;
+var real_egl_get_proc_address: ?GetProcFn = null;
+
+// anything the game looks up through dlsym
+const dlsym_hooks = .{
+    .{ "glfwSwapBuffers", &render.real_swap_buffers, &render.swapBuffers },
+    .{ "glfwGetProcAddress", &real_get_proc_address, wrapGetProcAddress(&real_get_proc_address) },
+    .{ "glXGetProcAddress", &real_glx_get_proc_address, wrapGetProcAddress(&real_glx_get_proc_address) },
+    .{ "glXGetProcAddressARB", &real_glx_get_proc_address_arb, wrapGetProcAddress(&real_glx_get_proc_address_arb) },
+    .{ "eglGetProcAddress", &real_egl_get_proc_address, wrapGetProcAddress(&real_egl_get_proc_address) },
+    .{ "glfwSetKeyCallback", &input.real_set_key_callback, &input.setKeyCallback },
+    .{ "glfwSetMouseButtonCallback", &input.real_set_mouse_button_callback, &input.setMouseButtonCallback },
+    .{ "glfwSetCharCallback", &input.real_set_char_callback, &input.setCharCallback },
+    .{ "glfwSetCharModsCallback", &input.real_set_char_mods_callback, &input.setCharModsCallback },
     .{ "glfwGetKey", &input.real_get_key, &input.getKey },
-    .{ "glfwGetKeyScancode", &input.keymap.real_get_key_scancode, &input.keymap.getKeyScancode },
-    .{ "glfwGetMouseButton", &input.real_get_button, &input.getMouseButton },
-    .{ "glfwSetCursorPosCallback", &input.real_set_cursor_cb, &input.setCursorPosCallback },
+    .{ "glfwGetKeyScancode", &input.real_get_key_scancode, &input.getKeyScancode },
+    .{ "glfwGetMouseButton", &input.real_get_mouse_button, &input.getMouseButton },
+    .{ "glfwSetCursorPosCallback", &input.real_set_cursor_pos_callback, &input.setCursorPosCallback },
     .{ "glfwGetCursorPos", &input.real_get_cursor_pos, &input.getCursorPos },
     .{ "glfwSetCursorPos", &input.real_set_cursor_pos, &input.setCursorPos },
     .{ "glfwSetInputMode", &input.real_set_input_mode, &input.setInputMode },
-    .{ "glfwGetFramebufferSize", &window.real_get_fb_size, &window.getFramebufferSize },
-    .{ "glfwGetWindowSize", &window.real_get_win_size, &window.getWindowSize },
-    .{ "glfwSetFramebufferSizeCallback", &window.real_set_fb_cb, &window.setFramebufferSizeCallback },
-    .{ "glfwSetWindowSizeCallback", &window.real_set_win_cb, &window.setWindowSizeCallback },
-    .{ "glfwSetClipboardString", &clipboard.real_set_clipboard, &clipboard.setClipboardString },
+    .{ "glfwGetFramebufferSize", &resolution.real_get_framebuffer_size, &resolution.getFramebufferSize },
+    .{ "glfwGetWindowSize", &resolution.real_get_window_size, &resolution.getWindowSize },
+    .{ "glfwSetFramebufferSizeCallback", &resolution.real_set_framebuffer_size_callback, &resolution.setFramebufferSizeCallback },
+    .{ "glfwSetWindowSizeCallback", &resolution.real_set_window_size_callback, &resolution.setWindowSizeCallback },
+    .{ "glfwSetClipboardString", &clipboard.real_set_clipboard_string, &clipboard.setClipboardString },
 };
+
+// gl functions also come through the get proc address functions
 const gl_hooks = .{
-    .{ "glBindFramebuffer", &render.resolution.real_bind_fb, &render.resolution.bindFramebufferHook },
-    .{ "glBindFramebufferEXT", &render.resolution.real_bind_fb_ext, &render.resolution.bindFramebufferExtHook },
+    .{ "glBindFramebuffer", &resolution.real_bind_framebuffer, &resolution.bindFramebuffer },
+    .{ "glBindFramebufferEXT", &resolution.real_bind_framebuffer_ext, &resolution.bindFramebufferEXT },
 };
 
 pub export fn dlsym(handle: ?*anyopaque, name: [*:0]const u8) callconv(.c) ?*anyopaque {
-    const rd = getRealDlsym() orelse return null;
-    const ptr = rd(handle, name) orelse return null;
-    const n = std.mem.span(name);
-    return intercept(glfw_hooks, n, ptr) orelse intercept(gl_hooks, n, ptr) orelse ptr;
+    const real = realDlsym() orelse return null;
+    const symbol = real(handle, name) orelse return null;
+    const name_slice = std.mem.span(name);
+    return intercept(dlsym_hooks, name_slice, symbol) orelse intercept(gl_hooks, name_slice, symbol) orelse symbol;
 }
 
 pub export fn dlopen(path: ?[*:0]const u8, flags: c_int) callconv(.c) ?*anyopaque {
-    const rd = getRealDlsym() orelse return null;
-    const real: DlopenFn = @ptrCast(@alignCast(rd(RTLD_NEXT, "dlopen") orelse return null));
-    // deepbind would allow libraries to skip hooks
+    const real_dlsym_function = realDlsym() orelse return null;
+    const real: DlopenFn = @ptrCast(@alignCast(real_dlsym_function(RTLD_NEXT, "dlopen") orelse return null));
+    // deepbind would let libraries skip zyringe's hooks
     return real(path, flags & ~RTLD_DEEPBIND);
 }
 
-// fills T's function pointers with prefix ++ their name, @typeInfo only sees pub ones
+// fills T's function pointers with prefix ++ their name, they have to be pub for @typeInfo to see them
 pub fn loadLibrary(comptime T: type, name: [*:0]const u8, comptime prefix: [:0]const u8) !void {
     const handle = dlopen(name, @bitCast(std.c.RTLD{ .NOW = true })) orelse return error.LibraryNotFound;
-    inline for (@typeInfo(T).@"struct".decl_names) |decl| {
-        if (comptime isFnPtr(@TypeOf(@field(T, decl)))) {
-            const p = dlsym(handle, prefix ++ decl) orelse return error.MissingFunction;
-            @field(T, decl) = @ptrCast(@alignCast(p));
+    inline for (@typeInfo(T).@"struct".decl_names) |declaration| {
+        if (comptime isFunctionPointer(@TypeOf(@field(T, declaration)))) {
+            const symbol = dlsym(handle, prefix ++ declaration) orelse return error.MissingFunction;
+            @field(T, declaration) = @ptrCast(@alignCast(symbol));
         }
     }
 }
 
-pub fn isFnPtr(comptime T: type) bool {
+pub fn isFunctionPointer(comptime T: type) bool {
     const info = @typeInfo(T);
     return info == .pointer and @typeInfo(info.pointer.child) == .@"fn";
 }
 
-fn intercept(comptime hooks: anytype, name: []const u8, ptr: *anyopaque) ?*anyopaque {
-    inline for (hooks) |h| {
-        if (std.mem.eql(u8, name, h[0])) {
-            const Slot = @typeInfo(@TypeOf(h[1])).pointer.child;
-            @atomicStore(Slot, h[1], @ptrCast(@alignCast(ptr)), .release);
-            return @ptrCast(@constCast(h[2]));
+fn intercept(comptime hooks: anytype, name: []const u8, symbol: *anyopaque) ?*anyopaque {
+    inline for (hooks) |hook| {
+        if (std.mem.eql(u8, name, hook[0])) {
+            const Slot = @typeInfo(@TypeOf(hook[1])).pointer.child;
+            @atomicStore(Slot, hook[1], @ptrCast(@alignCast(symbol)), .release);
+            return @ptrCast(@constCast(hook[2]));
         }
     }
     return null;
 }
 
-fn gpaHook(comptime real: *?GetProcFn) GetProcFn {
+fn wrapGetProcAddress(comptime real: *?GetProcFn) GetProcFn {
     return &struct {
-        fn hook(name: [*:0]const u8) callconv(.c) ?*anyopaque {
-            const f = @atomicLoad(?GetProcFn, real, .acquire) orelse return null;
-            const ptr = f(name) orelse return null;
-            return intercept(gl_hooks, std.mem.span(name), ptr) orelse ptr;
+        fn getProcAddress(name: [*:0]const u8) callconv(.c) ?*anyopaque {
+            const function = @atomicLoad(?GetProcFn, real, .acquire) orelse return null;
+            const symbol = function(name) orelse return null;
+            return intercept(gl_hooks, std.mem.span(name), symbol) orelse symbol;
         }
-    }.hook;
+    }.getProcAddress;
 }
 
-// get real dlsym through version cuz it was replaced
-fn getRealDlsym() ?DlsymFn {
-    if (@atomicLoad(?DlsymFn, &real_dlsym, .acquire)) |f| return f;
+// zyringe's dlsym export hides the real one, so query by version
+fn realDlsym() ?DlsymFn {
+    if (@atomicLoad(?DlsymFn, &real_dlsym, .acquire)) |function| return function;
     const fallback = if (builtin.cpu.arch == .aarch64) "GLIBC_2.17" else "GLIBC_2.2.5";
     for ([_][*:0]const u8{ "GLIBC_2.34", fallback }) |version| {
-        const p = dlvsym(RTLD_NEXT, "dlsym", version) orelse continue;
-        const f: DlsymFn = @ptrCast(@alignCast(p));
-        @atomicStore(?DlsymFn, &real_dlsym, f, .release);
-        return f;
+        const symbol = dlvsym(RTLD_NEXT, "dlsym", version) orelse continue;
+        const function: DlsymFn = @ptrCast(@alignCast(symbol));
+        @atomicStore(?DlsymFn, &real_dlsym, function, .release);
+        return function;
     }
     return null;
 }

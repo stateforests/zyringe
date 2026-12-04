@@ -1,6 +1,6 @@
 const std = @import("std");
 const hooks = @import("hooks.zig");
-const log = @import("main.zig").log;
+const log = std.log.scoped(.clipboard);
 
 const ATOM_ATOM = 4;
 const ATOM_STRING = 31;
@@ -9,10 +9,10 @@ const PROP_MODE_REPLACE = 0;
 const SELECTION_REQUEST = 30;
 const SELECTION_NOTIFY = 31;
 
-// HACK: same as luajit, load at runtime to avoid it during build & non-catastrophic if missing
-const lib_name = "libxcb.so.1";
+// loaded at runtime like luajit, so a missing one only disables the clipboard
+const library_name = "libxcb.so.1";
 
-const SetClipboardFn = *const fn (?*anyopaque, [*:0]const u8) callconv(.c) void;
+const SetClipboardStringFn = *const fn (?*anyopaque, [*:0]const u8) callconv(.c) void;
 
 const Connection = opaque {};
 const Window = u32;
@@ -20,7 +20,7 @@ const Atom = u32;
 const Cookie = extern struct { sequence: c_uint };
 
 const Screen = extern struct { root: Window };
-const ScreenIterator = extern struct { data: *Screen, rem: c_int, index: c_int };
+const ScreenIterator = extern struct { data: *Screen, remaining: c_int, index: c_int };
 
 const InternAtomReply = extern struct { response_type: u8, pad: u8, sequence: u16, length: u32, atom: Atom };
 
@@ -68,100 +68,120 @@ const xcb = struct {
     pub var wait_for_event: *const fn (*Connection) callconv(.c) ?*GenericEvent = undefined;
 };
 
-pub var real_set_clipboard: ?SetClipboardFn = null;
+pub var real_set_clipboard_string: ?SetClipboardStringFn = null;
 
 var state: enum { off, ready, failed } = .off;
-var conn: *Connection = undefined;
+var connection: *Connection = undefined;
 var window: Window = 0;
 var atoms: struct { clipboard: Atom, targets: Atom, utf8: Atom } = undefined;
 
+// the text is written by the game's thread and read by the serving one
 var lock = std.atomic.Value(bool).init(false);
-var text_buf: [1024]u8 = undefined;
-var text_len: usize = 0;
+var text_buffer: [1024]u8 = undefined;
+var text_length: usize = 0;
 
-pub fn setClipboardString(win: ?*anyopaque, text: [*:0]const u8) callconv(.c) void {
-    if (real_set_clipboard) |f| f(win, text);
-    const s = std.mem.span(text);
-    if (!std.mem.startsWith(u8, s, "/execute in ")) return;
+// ninjabrain bot reads the x11 clipboard, so f3+c is handed to xwayland too
+pub fn setClipboardString(glfw_window: ?*anyopaque, text: [*:0]const u8) callconv(.c) void {
+    if (real_set_clipboard_string) |real| real(glfw_window, text);
+    const copied = std.mem.span(text);
+    if (!std.mem.startsWith(u8, copied, "/execute in ")) return;
     if (state == .off) state = if (start()) .ready else .failed;
     if (state != .ready) return;
 
-    while (lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-    text_len = @min(s.len, text_buf.len);
-    @memcpy(text_buf[0..text_len], s[0..text_len]);
-    lock.store(false, .release);
+    acquire();
+    text_length = @min(copied.len, text_buffer.len);
+    @memcpy(text_buffer[0..text_length], copied[0..text_length]);
+    release();
 
-    _ = xcb.set_selection_owner(conn, window, atoms.clipboard, 0);
-    _ = xcb.flush(conn);
+    _ = xcb.set_selection_owner(connection, window, atoms.clipboard, 0);
+    _ = xcb.flush(connection);
+}
+
+fn acquire() void {
+    while (lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+}
+
+fn release() void {
+    lock.store(false, .release);
 }
 
 fn start() bool {
-    hooks.loadLibrary(xcb, lib_name, "xcb_") catch |err| {
-        log("clipboard: can't reach xwayland: {s}", .{@errorName(err)});
+    hooks.loadLibrary(xcb, library_name, "xcb_") catch |err| {
+        log.err("disabled, {s}", .{@errorName(err)});
         return false;
     };
-    conn = xcbConnect() orelse {
-        log("clipboard: can't reach xwayland", .{});
+    connection = connect() orelse {
+        log.err("disabled, can't reach xwayland", .{});
         return false;
     };
     atoms = .{
-        .clipboard = xcbAtom(conn, "CLIPBOARD") orelse return false,
-        .targets = xcbAtom(conn, "TARGETS") orelse return false,
-        .utf8 = xcbAtom(conn, "UTF8_STRING") orelse return false,
+        .clipboard = internAtom("CLIPBOARD") orelse return false,
+        .targets = internAtom("TARGETS") orelse return false,
+        .utf8 = internAtom("UTF8_STRING") orelse return false,
     };
-    window = xcb.generate_id(conn);
-    _ = xcb.create_window(conn, 0, window, xcbRoot(conn), 0, 0, 1, 1, 0, WINDOW_CLASS_INPUT_ONLY, 0, 0, null);
-    _ = xcb.flush(conn);
+    // selections need a window to own them
+    window = xcb.generate_id(connection);
+    _ = xcb.create_window(connection, 0, window, rootWindow(), 0, 0, 1, 1, 0, WINDOW_CLASS_INPUT_ONLY, 0, 0, null);
+    _ = xcb.flush(connection);
     const thread = std.Thread.spawn(.{ .stack_size = 1 << 20 }, serve, .{}) catch |err| {
-        log("clipboard: {s}", .{@errorName(err)});
+        log.err("disabled, {s}", .{@errorName(err)});
         return false;
     };
     thread.detach();
     return true;
 }
 
-// serves all clipboard reqs
+// answers every app that pastes, until xwayland goes away
 fn serve() void {
-    while (xcb.wait_for_event(conn)) |e| {
-        defer std.c.free(e);
-        if ((e.response_type & 0x7f) == SELECTION_REQUEST) answer(@ptrCast(@alignCast(e)));
+    while (xcb.wait_for_event(connection)) |event| {
+        defer std.c.free(event);
+        // the top bit marks events sent by other clients
+        if ((event.response_type & 0x7f) == SELECTION_REQUEST) answer(@ptrCast(@alignCast(event)));
     }
-    log("clipboard: lost xwayland", .{});
+    log.warn("lost xwayland", .{});
 }
 
-fn answer(req: *const SelectionRequest) void {
+fn answer(request: *const SelectionRequest) void {
     // old clients leave the property empty
-    var property = if (req.property == 0) req.target else req.property;
-    if (req.target == atoms.targets) {
+    var property = if (request.property == 0) request.target else request.property;
+    if (request.target == atoms.targets) {
         const offered = [_]Atom{ atoms.targets, atoms.utf8, ATOM_STRING };
-        _ = xcb.change_property(conn, PROP_MODE_REPLACE, req.requestor, property, ATOM_ATOM, 32, offered.len, &offered);
-    } else if (req.target == atoms.utf8 or req.target == ATOM_STRING) {
-        while (lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-        _ = xcb.change_property(conn, PROP_MODE_REPLACE, req.requestor, property, req.target, 8, @intCast(text_len), &text_buf);
-        lock.store(false, .release);
+        _ = xcb.change_property(connection, PROP_MODE_REPLACE, request.requestor, property, ATOM_ATOM, 32, offered.len, &offered);
+    } else if (request.target == atoms.utf8 or request.target == ATOM_STRING) {
+        acquire();
+        _ = xcb.change_property(connection, PROP_MODE_REPLACE, request.requestor, property, request.target, 8, @intCast(text_length), &text_buffer);
+        release();
     } else {
+        // a property of 0 tells the requestor that format isn't available
         property = 0;
     }
-    const notify: SelectionNotify = .{ .time = req.time, .requestor = req.requestor, .selection = req.selection, .target = req.target, .property = property };
-    _ = xcb.send_event(conn, 0, req.requestor, 0, &notify);
-    _ = xcb.flush(conn);
+    const notify: SelectionNotify = .{
+        .time = request.time,
+        .requestor = request.requestor,
+        .selection = request.selection,
+        .target = request.target,
+        .property = property,
+    };
+    _ = xcb.send_event(connection, 0, request.requestor, 0, &notify);
+    _ = xcb.flush(connection);
 }
 
-fn xcbConnect() ?*Connection {
-    const c = xcb.connect(null, null);
-    if (xcb.connection_has_error(c) != 0) {
-        xcb.disconnect(c);
+fn connect() ?*Connection {
+    const opened = xcb.connect(null, null);
+    if (xcb.connection_has_error(opened) != 0) {
+        xcb.disconnect(opened);
         return null;
     }
-    return c;
+    return opened;
 }
 
-fn xcbRoot(c: *Connection) Window {
-    return xcb.setup_roots_iterator(xcb.get_setup(c)).data.root;
+fn rootWindow() Window {
+    return xcb.setup_roots_iterator(xcb.get_setup(connection)).data.root;
 }
 
-fn xcbAtom(c: *Connection, name: []const u8) ?Atom {
-    const reply = xcb.intern_atom_reply(c, xcb.intern_atom(c, 0, @intCast(name.len), name.ptr), null) orelse return null;
+fn internAtom(name: []const u8) ?Atom {
+    const cookie = xcb.intern_atom(connection, 0, @intCast(name.len), name.ptr);
+    const reply = xcb.intern_atom_reply(connection, cookie, null) orelse return null;
     defer std.c.free(reply);
     return reply.atom;
 }

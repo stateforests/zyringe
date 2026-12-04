@@ -1,23 +1,23 @@
 #version 150
-uniform sampler2D tex;
+uniform sampler2D image;
 uniform vec4 color;
 uniform int recolor_count;
 uniform vec3 recolor_from[8];
 uniform vec4 recolor_to[8];
 uniform float tolerance;
-in vec2 f_uv;
-out vec4 frag;
+in vec2 frag_uv;
+out vec4 fragment;
 void main() {
-    vec4 c = texture(tex, f_uv);
+    vec4 sampled = texture(image, frag_uv);
     if (recolor_count == 0) {
-        frag = c * color;
+        fragment = sampled * color;
         return;
     }
-    frag = vec4(0.0);
+    fragment = vec4(0.0);
     for (int i = 0; i < recolor_count; i++) {
-        vec3 d = abs(c.rgb - recolor_from[i]);
-        if (max(max(d.r, d.g), d.b) <= tolerance) {
-            frag = recolor_to[i];
+        vec3 difference = abs(sampled.rgb - recolor_from[i]);
+        if (max(max(difference.r, difference.g), difference.b) <= tolerance) {
+            fragment = recolor_to[i];
             break;
         }
     }

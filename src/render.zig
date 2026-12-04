@@ -1,140 +1,141 @@
+const std = @import("std");
 const hooks = @import("hooks.zig");
 const config = @import("config.zig");
 const modes = @import("modes.zig");
 const events = @import("events.zig");
 const input = @import("input.zig");
-const log = @import("main.zig").log;
+const log = std.log.scoped(.render);
 pub const gl = @import("render/gl.zig");
-pub const window = @import("render/window.zig");
 pub const overlay = @import("render/overlay.zig");
 pub const resolution = @import("render/resolution.zig");
 
-const SwapFn = *const fn (?*anyopaque) callconv(.c) void;
+const SwapBuffersFn = *const fn (?*anyopaque) callconv(.c) void;
 
-pub var real_swap: ?SwapFn = null;
+pub var real_swap_buffers: ?SwapBuffersFn = null;
 
 var init_state: enum { pending, ready, failed } = .pending;
 
-pub const State = struct {
+// re-placing all things that the render code touches
+pub const GlState = struct {
     program: gl.Uint,
-    vao: gl.Uint,
-    draw_fb: gl.Uint,
-    read_fb: gl.Uint,
+    vertex_array: gl.Uint,
+    draw_framebuffer: gl.Uint,
+    read_framebuffer: gl.Uint,
     active_texture: gl.Enum,
     texture: gl.Uint,
     array_buffer: gl.Uint,
     renderbuffer: gl.Uint,
     viewport: [4]gl.Int,
-    blend_func: [4]gl.Enum,
+    blend_function: [4]gl.Enum,
     clear_color: [4]f32,
     color_mask: [4]u8,
     blend: bool,
-    depth: bool,
-    cull: bool,
-    scissor: bool,
-    stencil: bool,
+    depth_test: bool,
+    cull_face: bool,
+    scissor_test: bool,
+    stencil_test: bool,
 
-    pub fn save() State {
-        var s: State = undefined;
-        s.program = gl.getUint(gl.CURRENT_PROGRAM);
-        s.vao = gl.getUint(gl.VERTEX_ARRAY_BINDING);
-        s.draw_fb = gl.getUint(gl.DRAW_FRAMEBUFFER_BINDING);
-        s.read_fb = gl.getUint(gl.READ_FRAMEBUFFER_BINDING);
-        s.active_texture = gl.getUint(gl.ACTIVE_TEXTURE);
+    pub fn save() GlState {
+        var saved: GlState = undefined;
+        saved.program = gl.getUint(gl.CURRENT_PROGRAM);
+        saved.vertex_array = gl.getUint(gl.VERTEX_ARRAY_BINDING);
+        saved.draw_framebuffer = gl.getUint(gl.DRAW_FRAMEBUFFER_BINDING);
+        saved.read_framebuffer = gl.getUint(gl.READ_FRAMEBUFFER_BINDING);
+        saved.active_texture = gl.getUint(gl.ACTIVE_TEXTURE);
         gl.activeTexture(gl.TEXTURE0);
-        s.texture = gl.getUint(gl.TEXTURE_BINDING_2D);
-        s.array_buffer = gl.getUint(gl.ARRAY_BUFFER_BINDING);
-        s.renderbuffer = gl.getUint(gl.RENDERBUFFER_BINDING);
-        gl.getIntegerv(gl.VIEWPORT, &s.viewport);
-        s.blend_func = .{
+        saved.texture = gl.getUint(gl.TEXTURE_BINDING_2D);
+        saved.array_buffer = gl.getUint(gl.ARRAY_BUFFER_BINDING);
+        saved.renderbuffer = gl.getUint(gl.RENDERBUFFER_BINDING);
+        gl.getIntegerv(gl.VIEWPORT, &saved.viewport);
+        saved.blend_function = .{
             gl.getUint(gl.BLEND_SRC_RGB),
             gl.getUint(gl.BLEND_DST_RGB),
             gl.getUint(gl.BLEND_SRC_ALPHA),
             gl.getUint(gl.BLEND_DST_ALPHA),
         };
-        gl.getFloatv(gl.COLOR_CLEAR_VALUE, &s.clear_color);
-        gl.getBooleanv(gl.COLOR_WRITEMASK, &s.color_mask);
-        s.blend = gl.enabled(gl.BLEND);
-        s.depth = gl.enabled(gl.DEPTH_TEST);
-        s.cull = gl.enabled(gl.CULL_FACE);
-        s.scissor = gl.enabled(gl.SCISSOR_TEST);
-        s.stencil = gl.enabled(gl.STENCIL_TEST);
-        return s;
+        gl.getFloatv(gl.COLOR_CLEAR_VALUE, &saved.clear_color);
+        gl.getBooleanv(gl.COLOR_WRITEMASK, &saved.color_mask);
+        saved.blend = gl.enabled(gl.BLEND);
+        saved.depth_test = gl.enabled(gl.DEPTH_TEST);
+        saved.cull_face = gl.enabled(gl.CULL_FACE);
+        saved.scissor_test = gl.enabled(gl.SCISSOR_TEST);
+        saved.stencil_test = gl.enabled(gl.STENCIL_TEST);
+        return saved;
     }
 
-    pub fn restore(s: State) void {
-        gl.useProgram(s.program);
-        gl.bindVertexArray(s.vao);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.draw_fb);
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.read_fb);
+    pub fn restore(saved: GlState) void {
+        gl.useProgram(saved.program);
+        gl.bindVertexArray(saved.vertex_array);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, saved.draw_framebuffer);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, saved.read_framebuffer);
         gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, s.texture);
-        gl.activeTexture(s.active_texture);
-        gl.bindBuffer(gl.ARRAY_BUFFER, s.array_buffer);
-        gl.bindRenderbuffer(gl.RENDERBUFFER, s.renderbuffer);
-        gl.viewport(s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3]);
-        gl.blendFuncSeparate(s.blend_func[0], s.blend_func[1], s.blend_func[2], s.blend_func[3]);
-        gl.clearColor(s.clear_color[0], s.clear_color[1], s.clear_color[2], s.clear_color[3]);
-        gl.colorMask(s.color_mask[0], s.color_mask[1], s.color_mask[2], s.color_mask[3]);
-        gl.setEnabled(gl.BLEND, s.blend);
-        gl.setEnabled(gl.DEPTH_TEST, s.depth);
-        gl.setEnabled(gl.CULL_FACE, s.cull);
-        gl.setEnabled(gl.SCISSOR_TEST, s.scissor);
-        gl.setEnabled(gl.STENCIL_TEST, s.stencil);
+        gl.bindTexture(gl.TEXTURE_2D, saved.texture);
+        gl.activeTexture(saved.active_texture);
+        gl.bindBuffer(gl.ARRAY_BUFFER, saved.array_buffer);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, saved.renderbuffer);
+        gl.viewport(saved.viewport[0], saved.viewport[1], saved.viewport[2], saved.viewport[3]);
+        const blend = saved.blend_function;
+        gl.blendFuncSeparate(blend[0], blend[1], blend[2], blend[3]);
+        const clear = saved.clear_color;
+        gl.clearColor(clear[0], clear[1], clear[2], clear[3]);
+        const mask = saved.color_mask;
+        gl.colorMask(mask[0], mask[1], mask[2], mask[3]);
+        gl.setEnabled(gl.BLEND, saved.blend);
+        gl.setEnabled(gl.DEPTH_TEST, saved.depth_test);
+        gl.setEnabled(gl.CULL_FACE, saved.cull_face);
+        gl.setEnabled(gl.SCISSOR_TEST, saved.scissor_test);
+        gl.setEnabled(gl.STENCIL_TEST, saved.stencil_test);
     }
 };
 
-pub fn swapBuffers(win: ?*anyopaque) callconv(.c) void {
-    // gl functions only exist after game context fully loads
+pub fn swapBuffers(glfw_window: ?*anyopaque) callconv(.c) void {
+    // gl functions only exist once the game's context is current
     if (init_state == .pending) init_state = if (init()) .ready else .failed;
     const ready = init_state == .ready;
     if (ready and config.update()) overlay.loadImages();
-    if (ready) {
-        const size = window.realFbSize(win);
-        present(size.w, size.h);
-    }
-    if (@atomicLoad(?SwapFn, &real_swap, .acquire)) |swap| swap(win);
-    // resize between frames
+    if (ready) present(resolution.realFramebufferSize(glfw_window));
+    if (@atomicLoad(?SwapBuffersFn, &real_swap_buffers, .acquire)) |real| real(glfw_window);
+    // between frames, so a resize never lands mid frame
     if (ready) {
         modes.applyPending();
-        window.applyPending(win);
+        resolution.applyPending(glfw_window);
         input.update();
         events.update();
     }
 }
 
 fn init() bool {
-    const gp = hooks.real_get_proc orelse return false;
-    gl.load(gp) catch |err| {
-        log("render init failed: {s}", .{@errorName(err)});
+    const get_proc_address = hooks.real_get_proc_address orelse return false;
+    gl.load(get_proc_address) catch |err| {
+        log.err("disabled, {s}", .{@errorName(err)});
         return false;
     };
-    // binds must reach real framebuffer 0
-    if (resolution.real_bind_fb) |f| gl.bindFramebuffer = f;
+    // binds have to reach the real framebuffer 0
+    if (resolution.real_bind_framebuffer) |real| gl.bindFramebuffer = real;
     config.load();
     overlay.init();
-    log("render ready", .{});
+    log.info("ready", .{});
     return true;
 }
 
-fn present(win_w: gl.Int, win_h: gl.Int) void {
-    const saved = State.save();
+fn present(window_size: resolution.Size) void {
+    const saved = GlState.save();
     defer saved.restore();
 
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, 0);
     gl.disable(gl.SCISSOR_TEST);
     gl.colorMask(1, 1, 1, 1);
 
-    const virtual = resolution.current();
-    if (virtual) |t| {
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.fbo);
+    const target = resolution.currentTarget();
+    if (target) |forced| {
+        const texture = forced.texture;
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, forced.framebuffer);
         gl.clearColor(0, 0, 0, 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
-        const x = @divTrunc(win_w - t.w, 2);
-        const y = @divTrunc(win_h - t.h, 2);
-        gl.blitFramebuffer(0, 0, t.w, t.h, x, y, x + t.w, y + t.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        const x = @divTrunc(window_size.width - texture.width, 2);
+        const y = @divTrunc(window_size.height - texture.height, 2);
+        gl.blitFramebuffer(0, 0, texture.width, texture.height, x, y, x + texture.width, y + texture.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     }
 
-    const capture: ?overlay.Capture = if (virtual) |t| .{ .tex = t.tex, .w = t.w, .h = t.h } else null;
-    overlay.draw(win_w, win_h, capture, modes.current());
+    overlay.draw(window_size, if (target) |forced| forced.texture else null, modes.current());
 }

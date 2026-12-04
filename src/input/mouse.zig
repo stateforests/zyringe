@@ -1,44 +1,45 @@
 const std = @import("std");
-const window = @import("../render.zig").window;
+const resolution = @import("../render.zig").resolution;
 
-var cursor_disabled = false;
-// game sees anchor_game + whole(movement since anchor_real * speed)
+var captured = false;
+// the game sees anchor_game plus the movement since anchor_real times speed, in whole steps
 var anchor_real: [2]f64 = .{ 0, 0 };
 var anchor_game: [2]f64 = .{ 0, 0 };
 var last_real: [2]f64 = .{ 0, 0 };
-var mouse_speed: f64 = 1;
+var current_speed: f64 = 1;
 
-pub fn setSpeed(s: f64) void {
-    if (cursor_disabled) anchor(last_real, captured(last_real));
-    mouse_speed = s;
+pub fn setSpeed(speed_value: f64) void {
+    // re-anchor so the new speed only applies from here
+    if (captured) anchor(last_real, capturedPosition(last_real));
+    current_speed = speed_value;
 }
 
 pub fn speed() f64 {
-    return mouse_speed;
+    return current_speed;
 }
 
 pub fn isCaptured() bool {
-    return cursor_disabled;
+    return captured;
 }
 
-// pos is the real cursor position when the mode changes
-pub fn setCaptured(disabled: bool, pos: [2]f64) void {
-    if (disabled and !cursor_disabled) anchor(pos, pos);
-    cursor_disabled = disabled;
+// position is the real cursor position when the game changes it
+pub fn setCaptured(capture: bool, position: [2]f64) void {
+    if (capture and !captured) anchor(position, position);
+    captured = capture;
 }
 
-// the game moved a captured cursor
-pub fn moved(pos: [2]f64) void {
-    anchor(pos, pos);
+// the game moved a captured cursor itself
+pub fn moved(position: [2]f64) void {
+    anchor(position, position);
 }
 
-pub fn toGame(win: ?*anyopaque, real: [2]f64) [2]f64 {
-    if (!cursor_disabled) {
-        const off = window.cursorOffset(win);
-        return .{ real[0] - off[0], real[1] - off[1] };
+pub fn toGame(glfw_window: ?*anyopaque, real: [2]f64) [2]f64 {
+    if (!captured) {
+        const offset = resolution.cursorOffset(glfw_window);
+        return .{ real[0] - offset[0], real[1] - offset[1] };
     }
     last_real = real;
-    return captured(real);
+    return capturedPosition(real);
 }
 
 fn anchor(real: [2]f64, game: [2]f64) void {
@@ -47,17 +48,17 @@ fn anchor(real: [2]f64, game: [2]f64) void {
     last_real = real;
 }
 
-// menu is not affected by sensitivity
-fn captured(real: [2]f64) [2]f64 {
+// menus aren't captured, so speed only ever applies to looking around
+fn capturedPosition(real: [2]f64) [2]f64 {
     var game: [2]f64 = undefined;
-    for (&game, real, anchor_real, anchor_game) |*g, r, ar, ag| {
-        g.* = if (mouse_speed == 1) r + (ag - ar) else ag + scale(r - ar);
+    for (&game, real, anchor_real, anchor_game) |*game_axis, real_axis, real_anchor, game_anchor| {
+        game_axis.* = if (current_speed == 1) real_axis + (game_anchor - real_anchor) else game_anchor + scale(real_axis - real_anchor);
     }
     return game;
 }
 
-// forces whole numbers otherwise boat eye dies in cold blood
-fn scale(moved_by: f64) f64 {
-    const v = @abs(moved_by) * mouse_speed;
-    return std.math.copysign(@floor(v + 1e-9), moved_by);
+// whole numbers only, a fractional turn breaks boat eye measurements
+fn scale(distance: f64) f64 {
+    const scaled = @abs(distance) * current_speed;
+    return std.math.copysign(@floor(scaled + 1e-9), distance);
 }

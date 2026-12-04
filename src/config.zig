@@ -7,7 +7,7 @@ const modes = @import("modes.zig");
 const parse = @import("config/parse.zig");
 const watch = @import("config/watch.zig");
 const overlay = render.overlay;
-const log = @import("main.zig").log;
+const log = std.log.scoped(.config);
 
 pub const Config = struct {
     mouse: Mouse = .{},
@@ -19,6 +19,7 @@ pub const Config = struct {
 };
 
 pub const Mouse = struct { speed: f64 = 1 };
+
 pub const Keys = struct {
     repeat_rate: ?f64 = null,
     repeat_delay: ?f64 = null,
@@ -28,7 +29,7 @@ pub const Keys = struct {
 pub const Mode = struct {
     name: []const u8,
     // null uses the window size
-    resolution: ?render.window.Size = null,
+    resolution: ?render.resolution.Size = null,
     // null uses mouse.speed
     mouse_speed: ?f64 = null,
     mirrors: []const overlay.Mirror = &.{},
@@ -37,86 +38,92 @@ pub const Mode = struct {
 };
 
 pub var current: Config = .{};
-pub var state: ?*lua.State = null;
-var arena: ?std.heap.ArenaAllocator = null;
+// keybinds and listeners live here, so it's replaced along with the config
+pub var lua_state: ?*lua.State = null;
 
-var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+var arena: ?std.heap.ArenaAllocator = null;
+var directory_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
 // empty when the config is disabled
-var dir: [:0]const u8 = "";
+var directory: [:0]const u8 = "";
 
 pub fn load() void {
     lua.load() catch |err| {
-        log("config disabled: {s}", .{@errorName(err)});
+        log.err("disabled, {s}", .{@errorName(err)});
         return;
     };
-    dir = configDir(&dir_buf) orelse {
-        log("config disabled: can't find config directory", .{});
+    directory = configDirectory(&directory_buffer) orelse {
+        log.err("disabled, can't find the config directory", .{});
         return;
     };
-    watch.start(dir);
+    watch.start(directory);
     _ = reload();
 }
 
 // once per frame, true if a new config was loaded
 pub fn update() bool {
-    if (dir.len == 0 or !watch.changed(dir)) return false;
+    if (directory.len == 0 or !watch.changed(directory)) return false;
     return reload();
 }
 
-fn reload() bool {
-    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const path = std.fmt.bufPrintSentinel(&path_buf, "{s}/config.lua", .{dir}, 0) catch return false;
+pub fn isPositive(value: f64) bool {
+    return value > 0 and std.math.isFinite(value);
+}
 
-    const l = lua.luaL_newstate() orelse {
-        log("config not loaded: out of memory", .{});
+fn reload() bool {
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&path_buffer, "{s}/config.lua", .{directory}, 0) catch return false;
+
+    const state = lua.luaL_newstate() orelse {
+        log.err("not loaded, out of memory", .{});
         return false;
     };
-    var next = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-    const cfg = read(next.allocator(), l, path) catch {
-        lua.lua_close(l);
-        next.deinit();
-        log("config not loaded", .{});
+    // cleared first so the new config can set its own
+    input.keymap.clearOverride();
+    input.rebinds.setOverride(null);
+    var next_arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    const next = read(next_arena.allocator(), state, path) catch {
+        lua.lua_close(state);
+        next_arena.deinit();
+        log.err("not loaded, keeping the old one", .{});
         return false;
     };
-    // keep old config in the event of failure
-    const old_state = state;
+    const old_state = lua_state;
     const old_arena = arena;
     // lives in the old arena, so look it up before freeing
-    const previous = modes.get();
-    state = l;
-    arena = next;
-    current = cfg;
-    modes.loaded(previous);
+    const previous_mode = modes.get();
+    lua_state = state;
+    arena = next_arena;
+    current = next;
+    modes.loaded(previous_mode);
     input.keymap.reload();
-    input.rebinds.reload();
     if (old_state) |old| lua.lua_close(old);
-    if (old_arena) |a| a.deinit();
-    log("config loaded: {d} modes, {d} keybinds, {d} rebinds", .{ cfg.modes.len, cfg.keybinds.len, cfg.rebinds.len });
+    if (old_arena) |old| old.deinit();
+    log.info("loaded {d} modes, {d} keybinds, {d} rebinds", .{ next.modes.len, next.keybinds.len, next.rebinds.len });
     return true;
 }
 
-fn configDir(buf: []u8) ?[:0]const u8 {
+fn configDirectory(buffer: []u8) ?[:0]const u8 {
     if (std.c.getenv("XDG_CONFIG_HOME")) |xdg| {
-        return std.fmt.bufPrintSentinel(buf, "{s}/zyringe", .{std.mem.span(xdg)}, 0) catch null;
+        return std.fmt.bufPrintSentinel(buffer, "{s}/zyringe", .{std.mem.span(xdg)}, 0) catch null;
     }
     const home = std.c.getenv("HOME") orelse return null;
-    return std.fmt.bufPrintSentinel(buf, "{s}/.config/zyringe", .{std.mem.span(home)}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buffer, "{s}/.config/zyringe", .{std.mem.span(home)}, 0) catch null;
 }
 
-fn read(gpa: std.mem.Allocator, l: *lua.State, path: [:0]const u8) parse.Error!Config {
-    lua.luaL_openlibs(l);
-    lua.addSearchPath(l, dir);
-    api.register(l);
+fn read(allocator: std.mem.Allocator, state: *lua.State, path: [:0]const u8) parse.Error!Config {
+    lua.luaL_openlibs(state);
+    lua.addSearchPath(state, directory);
+    api.register(state);
 
-    if (lua.luaL_loadfile(l, path) != 0) {
-        log("config: {s}", .{lua.toString(l, -1)});
+    if (lua.luaL_loadfile(state, path) != 0) {
+        log.err("{s}", .{lua.toString(state, -1)});
         return error.InvalidConfig;
     }
-    if (!lua.call(l, 0, 1)) return error.InvalidConfig;
-    defer lua.pop(l, 1);
-    if (lua.lua_type(l, -1) != lua.LUA_TTABLE) {
-        log("config: should return a table, got {s}", .{lua.typeName(l, -1)});
+    if (!lua.call(state, 0, 1)) return error.InvalidConfig;
+    defer lua.pop(state, 1);
+    if (lua.lua_type(state, -1) != lua.LUA_TTABLE) {
+        log.err("should return a table, got {s}", .{lua.typeName(state, -1)});
         return error.InvalidConfig;
     }
-    return parse.root(gpa, l, dir);
+    return parse.root(allocator, state, directory);
 }

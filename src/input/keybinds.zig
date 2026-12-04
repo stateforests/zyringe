@@ -1,50 +1,54 @@
 const std = @import("std");
-const bind = @import("bind.zig");
+const bind_module = @import("bind.zig");
 const config = @import("../config.zig");
 const lua = @import("../lua.zig");
-const Bind = bind.Bind;
+const Bind = bind_module.Bind;
 
-pub const Keybind = struct { bind: Bind, mods: ?c_int, ref: c_int = 0 };
+// null modifiers match any, and function is a reference into the lua registry
+pub const Keybind = struct { bind: Bind, modifiers: ?c_int, function: c_int = 0 };
 
-pub fn parse(name: []const u8) ?Keybind {
-    var mods: ?c_int = 0;
-    var parts = std.mem.splitScalar(u8, name, '-');
+// like "Ctrl-Shift-F1", or "*-F1" for any modifiers
+pub fn parse(text: []const u8) ?Keybind {
+    var modifiers: ?c_int = 0;
+    var parts = std.mem.splitScalar(u8, text, '-');
     var part = parts.next() orelse return null;
     while (parts.next()) |next| : (part = next) {
         if (std.mem.eql(u8, part, "*")) {
-            mods = null;
+            modifiers = null;
         } else {
-            const m = bind.modFromName(part) orelse return null;
-            if (mods) |*v| v.* |= m;
+            const modifier = bind_module.modifierFromName(part) orelse return null;
+            if (modifiers) |*flags| flags.* |= modifier;
         }
     }
-    return .{ .bind = bind.fromName(part) orelse return null, .mods = mods };
+    return .{ .bind = bind_module.fromName(part) orelse return null, .modifiers = modifiers };
 }
 
-// true if the overlay used the press
-pub fn run(which: Bind, mods: c_int) bool {
-    const own = switch (which) {
-        .key => |k| bind.modOfKey(k),
+// true if a keybind used the press, so the game shouldn't see it
+pub fn run(bind: Bind, modifiers: c_int) bool {
+    const own = switch (bind) {
+        .key => |key| bind_module.modifierOfKey(key),
         .button => 0,
     };
-    const kb = find(which, mods & bind.MOD_MASK & ~own) orelse return false;
-    const l = config.state orelse return false;
-    lua.lua_rawgeti(l, lua.LUA_REGISTRYINDEX, kb.ref);
-    // press is still consumed even if it errors
-    if (!lua.call(l, 0, 1)) return true;
-    defer lua.pop(l, 1);
-    return !(lua.lua_type(l, -1) == lua.LUA_TBOOLEAN and lua.lua_toboolean(l, -1) == 0);
+    const keybind = find(bind, modifiers & bind_module.MOD_MASK & ~own) orelse return false;
+    const state = config.lua_state orelse return false;
+    lua.lua_rawgeti(state, lua.LUA_REGISTRYINDEX, keybind.function);
+    // still used when the function errors
+    if (!lua.call(state, 0, 1)) return true;
+    defer lua.pop(state, 1);
+    // returning false lets the game have it
+    return !(lua.lua_type(state, -1) == lua.LUA_TBOOLEAN and lua.lua_toboolean(state, -1) == 0);
 }
 
-fn find(which: Bind, mods: c_int) ?Keybind {
-    var any: ?Keybind = null;
-    for (config.current.keybinds) |kb| {
-        if (!std.meta.eql(kb.bind, which)) continue;
-        const m = kb.mods orelse {
-            if (any == null) any = kb;
+// an exact modifier match beats a "*" one
+fn find(bind: Bind, modifiers: c_int) ?Keybind {
+    var any_modifiers: ?Keybind = null;
+    for (config.current.keybinds) |keybind| {
+        if (!std.meta.eql(keybind.bind, bind)) continue;
+        const wanted = keybind.modifiers orelse {
+            if (any_modifiers == null) any_modifiers = keybind;
             continue;
         };
-        if (m == mods) return kb;
+        if (wanted == modifiers) return keybind;
     }
-    return any;
+    return any_modifiers;
 }

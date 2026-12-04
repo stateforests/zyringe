@@ -1,28 +1,30 @@
-const std = @import("std");
 const bind = @import("bind.zig");
 const config = @import("../config.zig");
 const input = @import("../input.zig");
+const milliseconds = @import("../main.zig").milliseconds;
 
-pub const Repeat = struct { key: c_int, scancode: c_int, mods: c_int };
+const Repeat = struct { key: c_int, scancode: c_int, modifiers: c_int };
 
+// after a stall, catch up at most this far instead of sending a burst
 const max_behind_ms = 100;
 
 const Held = struct { key: c_int, scancode: c_int, next: f64 };
 
 var held: ?Held = null;
-var last_mods: c_int = 0;
+var last_modifiers: c_int = 0;
 
+// replaces the system's repeat while set
 pub fn active() bool {
     return config.current.keys.repeat_rate != null;
 }
 
-pub fn track(key: c_int, scancode: c_int, action: c_int, mods: c_int) void {
-    last_mods = mods;
-    if (!active() or bind.modOfKey(key) != 0) return;
+pub fn track(key: c_int, scancode: c_int, action: c_int, modifiers: c_int) void {
+    last_modifiers = modifiers;
+    if (!active() or bind.modifierOfKey(key) != 0) return;
     if (action == input.PRESS) {
-        held = .{ .key = key, .scancode = scancode, .next = now() + config.current.keys.repeat_delay.? };
+        held = .{ .key = key, .scancode = scancode, .next = milliseconds() + config.current.keys.repeat_delay.? };
     } else if (action == input.RELEASE) {
-        if (held) |h| if (h.key == key) {
+        if (held) |current| if (current.key == key) {
             held = null;
         };
     }
@@ -30,24 +32,18 @@ pub fn track(key: c_int, scancode: c_int, action: c_int, mods: c_int) void {
 
 // call until null
 pub fn next() ?Repeat {
-    const h = &(held orelse return null);
+    const current = &(held orelse return null);
     const rate = config.current.keys.repeat_rate orelse {
         held = null;
         return null;
     };
-    // release can be missed when focus moves
-    if (!input.isHeld(.{ .key = h.key })) {
+    // the release can be missed when focus moves
+    if (!input.isHeld(.{ .key = current.key })) {
         held = null;
         return null;
     }
-    const t = now();
-    if (t < h.next) return null;
-    h.next = @max(h.next + 1000 / rate, t - max_behind_ms);
-    return .{ .key = h.key, .scancode = h.scancode, .mods = last_mods };
-}
-
-fn now() f64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(f64, @floatFromInt(ts.sec)) * 1000 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000;
+    const now = milliseconds();
+    if (now < current.next) return null;
+    current.next = @max(current.next + 1000 / rate, now - max_behind_ms);
+    return .{ .key = current.key, .scancode = current.scancode, .modifiers = last_modifiers };
 }

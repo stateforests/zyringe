@@ -20,8 +20,8 @@ pub fn build(b: *std.Build) void {
     });
     lib.root_module.addIncludePath(b.path("vendor"));
     lib.root_module.addCSourceFiles(.{
-        .files = &.{ "vendor/stb_image.c", "vendor/font8x8.c" },
-        // hide local stb cuz mc ships its own through lwjgl
+        .files = &.{"vendor/stb_image.c"},
+        // minecraft ships its own stb through lwjgl, keep this one hidden
         .flags = &.{"-fvisibility=hidden"},
     });
     b.installArtifact(lib);

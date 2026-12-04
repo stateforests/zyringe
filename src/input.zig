@@ -1,5 +1,5 @@
 const std = @import("std");
-const window = @import("render.zig").window;
+const resolution = @import("render.zig").resolution;
 
 pub const bind = @import("input/bind.zig");
 pub const keybinds = @import("input/keybinds.zig");
@@ -15,237 +15,244 @@ pub const REPEAT = 2;
 const CURSOR = 0x00033001;
 const CURSOR_DISABLED = 0x00034003;
 
-pub const KeyCb = *const fn (?*anyopaque, c_int, c_int, c_int, c_int) callconv(.c) void;
-pub const SetKeyCbFn = *const fn (?*anyopaque, ?KeyCb) callconv(.c) ?KeyCb;
-pub const ButtonCb = *const fn (?*anyopaque, c_int, c_int, c_int) callconv(.c) void;
-pub const SetButtonCbFn = *const fn (?*anyopaque, ?ButtonCb) callconv(.c) ?ButtonCb;
-pub const CharCb = *const fn (?*anyopaque, c_uint) callconv(.c) void;
-pub const SetCharCbFn = *const fn (?*anyopaque, ?CharCb) callconv(.c) ?CharCb;
-pub const CharModsCb = *const fn (?*anyopaque, c_uint, c_int) callconv(.c) void;
-pub const SetCharModsCbFn = *const fn (?*anyopaque, ?CharModsCb) callconv(.c) ?CharModsCb;
-pub const GetStateFn = *const fn (?*anyopaque, c_int) callconv(.c) c_int;
-pub const CursorFn = *const fn (?*anyopaque, ?*f64, ?*f64) callconv(.c) void;
-pub const SetCursorFn = *const fn (?*anyopaque, f64, f64) callconv(.c) void;
-pub const CursorCb = *const fn (?*anyopaque, f64, f64) callconv(.c) void;
-pub const SetCursorCbFn = *const fn (?*anyopaque, ?CursorCb) callconv(.c) ?CursorCb;
-pub const InputModeFn = *const fn (?*anyopaque, c_int, c_int) callconv(.c) void;
+const KeyCallback = *const fn (?*anyopaque, c_int, c_int, c_int, c_int) callconv(.c) void;
+const SetKeyCallbackFn = *const fn (?*anyopaque, ?KeyCallback) callconv(.c) ?KeyCallback;
+const MouseButtonCallback = *const fn (?*anyopaque, c_int, c_int, c_int) callconv(.c) void;
+const SetMouseButtonCallbackFn = *const fn (?*anyopaque, ?MouseButtonCallback) callconv(.c) ?MouseButtonCallback;
+const CharCallback = *const fn (?*anyopaque, c_uint) callconv(.c) void;
+const SetCharCallbackFn = *const fn (?*anyopaque, ?CharCallback) callconv(.c) ?CharCallback;
+const CharModsCallback = *const fn (?*anyopaque, c_uint, c_int) callconv(.c) void;
+const SetCharModsCallbackFn = *const fn (?*anyopaque, ?CharModsCallback) callconv(.c) ?CharModsCallback;
+const CursorPosCallback = *const fn (?*anyopaque, f64, f64) callconv(.c) void;
+const SetCursorPosCallbackFn = *const fn (?*anyopaque, ?CursorPosCallback) callconv(.c) ?CursorPosCallback;
+const GetStateFn = *const fn (?*anyopaque, c_int) callconv(.c) c_int;
+const GetKeyScancodeFn = *const fn (c_int) callconv(.c) c_int;
+const GetCursorPosFn = *const fn (?*anyopaque, ?*f64, ?*f64) callconv(.c) void;
+const SetCursorPosFn = *const fn (?*anyopaque, f64, f64) callconv(.c) void;
+const SetInputModeFn = *const fn (?*anyopaque, c_int, c_int) callconv(.c) void;
 
-pub var real_set_key_cb: ?SetKeyCbFn = null;
-pub var real_set_button_cb: ?SetButtonCbFn = null;
-pub var real_set_char_cb: ?SetCharCbFn = null;
-pub var real_set_char_mods_cb: ?SetCharModsCbFn = null;
+pub var real_set_key_callback: ?SetKeyCallbackFn = null;
+pub var real_set_mouse_button_callback: ?SetMouseButtonCallbackFn = null;
+pub var real_set_char_callback: ?SetCharCallbackFn = null;
+pub var real_set_char_mods_callback: ?SetCharModsCallbackFn = null;
+pub var real_set_cursor_pos_callback: ?SetCursorPosCallbackFn = null;
 pub var real_get_key: ?GetStateFn = null;
-pub var real_get_button: ?GetStateFn = null;
-pub var real_get_cursor_pos: ?CursorFn = null;
-pub var real_set_cursor_pos: ?SetCursorFn = null;
-pub var real_set_cursor_cb: ?SetCursorCbFn = null;
-pub var real_set_input_mode: ?InputModeFn = null;
+pub var real_get_key_scancode: ?GetKeyScancodeFn = null;
+pub var real_get_mouse_button: ?GetStateFn = null;
+pub var real_get_cursor_pos: ?GetCursorPosFn = null;
+pub var real_set_cursor_pos: ?SetCursorPosFn = null;
+pub var real_set_input_mode: ?SetInputModeFn = null;
 
-var game_key_cb: ?KeyCb = null;
-var game_button_cb: ?ButtonCb = null;
-var game_char_cb: ?CharCb = null;
-var game_char_mods_cb: ?CharModsCb = null;
-var game_cursor_cb: ?CursorCb = null;
-
+var game_key_callback: ?KeyCallback = null;
+var game_mouse_button_callback: ?MouseButtonCallback = null;
+var game_char_callback: ?CharCallback = null;
+var game_char_mods_callback: ?CharModsCallback = null;
+var game_cursor_pos_callback: ?CursorPosCallback = null;
 var game_window: ?*anyopaque = null;
 
-var held_keys: Held(bind.KEY_LAST) = .{};
-var held_buttons: Held(bind.MOUSE_BUTTON_LAST) = .{};
-// glfw sends key itself -> key text
-var hide_chars = false;
+var hidden_keys: Hidden(bind.KEY_LAST) = .{};
+var hidden_buttons: Hidden(bind.MOUSE_BUTTON_LAST) = .{};
+// glfw sends a key's text right after the key, this hides the text of a hidden key
+var hide_characters = false;
 
-// inputs held are kept from the game until release
-fn Held(comptime last: c_int) type {
+// inputs a keybind used are kept from the game until they're released
+fn Hidden(comptime last: c_int) type {
     return struct {
         bits: std.StaticBitSet(last + 1) = .empty,
 
         const Self = @This();
 
-        // initial press dictates everything
-        fn update(s: *Self, code: c_int, action: c_int, used: bool) bool {
+        // the press decides, its repeats and release follow
+        fn update(hidden: *Self, code: c_int, action: c_int, used: bool) bool {
             if (code < 0 or code > last) return false;
-            const i: usize = @intCast(code);
-            if (action == PRESS) s.bits.setValue(i, used);
-            const hidden = s.bits.isSet(i);
-            if (action == RELEASE) s.bits.unset(i);
-            return hidden;
+            const index: usize = @intCast(code);
+            if (action == PRESS) hidden.bits.setValue(index, used);
+            const is_hidden = hidden.bits.isSet(index);
+            if (action == RELEASE) hidden.bits.unset(index);
+            return is_hidden;
         }
 
-        fn has(s: *const Self, code: c_int) bool {
+        fn contains(hidden: *const Self, code: c_int) bool {
             if (code < 0 or code > last) return false;
-            return s.bits.isSet(@intCast(code));
+            return hidden.bits.isSet(@intCast(code));
         }
     };
 }
 
-pub fn setKeyCallback(win: ?*anyopaque, cb: ?KeyCb) callconv(.c) ?KeyCb {
-    game_window = win;
-    const prev = game_key_cb;
-    game_key_cb = cb;
-    if (real_set_key_cb) |f| _ = f(win, &keyCallback);
-    return prev;
+pub fn setKeyCallback(glfw_window: ?*anyopaque, callback: ?KeyCallback) callconv(.c) ?KeyCallback {
+    game_window = glfw_window;
+    const previous = game_key_callback;
+    game_key_callback = callback;
+    if (real_set_key_callback) |real| _ = real(glfw_window, &keyCallback);
+    return previous;
 }
 
-pub fn setMouseButtonCallback(win: ?*anyopaque, cb: ?ButtonCb) callconv(.c) ?ButtonCb {
-    const prev = game_button_cb;
-    game_button_cb = cb;
-    if (real_set_button_cb) |f| _ = f(win, &buttonCallback);
-    return prev;
+pub fn setMouseButtonCallback(glfw_window: ?*anyopaque, callback: ?MouseButtonCallback) callconv(.c) ?MouseButtonCallback {
+    const previous = game_mouse_button_callback;
+    game_mouse_button_callback = callback;
+    if (real_set_mouse_button_callback) |real| _ = real(glfw_window, &mouseButtonCallback);
+    return previous;
 }
 
-pub fn setCharCallback(win: ?*anyopaque, cb: ?CharCb) callconv(.c) ?CharCb {
-    const prev = game_char_cb;
-    game_char_cb = cb;
-    if (real_set_char_cb) |f| _ = f(win, &charCallback);
-    return prev;
+pub fn setCharCallback(glfw_window: ?*anyopaque, callback: ?CharCallback) callconv(.c) ?CharCallback {
+    const previous = game_char_callback;
+    game_char_callback = callback;
+    if (real_set_char_callback) |real| _ = real(glfw_window, &charCallback);
+    return previous;
 }
 
-pub fn setCharModsCallback(win: ?*anyopaque, cb: ?CharModsCb) callconv(.c) ?CharModsCb {
-    const prev = game_char_mods_cb;
-    game_char_mods_cb = cb;
-    if (real_set_char_mods_cb) |f| _ = f(win, &charModsCallback);
-    return prev;
+pub fn setCharModsCallback(glfw_window: ?*anyopaque, callback: ?CharModsCallback) callconv(.c) ?CharModsCallback {
+    const previous = game_char_mods_callback;
+    game_char_mods_callback = callback;
+    if (real_set_char_mods_callback) |real| _ = real(glfw_window, &charModsCallback);
+    return previous;
 }
 
-pub fn setCursorPosCallback(win: ?*anyopaque, cb: ?CursorCb) callconv(.c) ?CursorCb {
-    const prev = game_cursor_cb;
-    game_cursor_cb = cb;
-    if (real_set_cursor_cb) |f| _ = f(win, &cursorCallback);
-    return prev;
+pub fn setCursorPosCallback(glfw_window: ?*anyopaque, callback: ?CursorPosCallback) callconv(.c) ?CursorPosCallback {
+    const previous = game_cursor_pos_callback;
+    game_cursor_pos_callback = callback;
+    if (real_set_cursor_pos_callback) |real| _ = real(glfw_window, &cursorPosCallback);
+    return previous;
 }
 
-// always query real state so glfw's sticky keys still get cleared
-pub fn getKey(win: ?*anyopaque, key: c_int) callconv(.c) c_int {
-    const state = if (real_get_key) |f| f(win, key) else RELEASE;
-    return polled(.{ .key = key }, state, held_keys.has(key));
+// always asks glfw too, so sticky keys still get cleared
+pub fn getKey(glfw_window: ?*anyopaque, key: c_int) callconv(.c) c_int {
+    const state = if (real_get_key) |real| real(glfw_window, key) else RELEASE;
+    return polled(.{ .key = key }, state, hidden_keys.contains(key));
 }
 
-pub fn getMouseButton(win: ?*anyopaque, button: c_int) callconv(.c) c_int {
-    const state = if (real_get_button) |f| f(win, button) else RELEASE;
-    return polled(.{ .button = button }, state, held_buttons.has(button));
+pub fn getMouseButton(glfw_window: ?*anyopaque, button: c_int) callconv(.c) c_int {
+    const state = if (real_get_mouse_button) |real| real(glfw_window, button) else RELEASE;
+    return polled(.{ .button = button }, state, hidden_buttons.contains(button));
 }
 
-// what game sees when it requests held inputs
-fn polled(which: Bind, state: c_int, hidden: bool) c_int {
-    if (hidden or rebinds.isSource(which)) return RELEASE;
-    return if (rebinds.isTarget(which)) PRESS else state;
+pub fn getKeyScancode(key: c_int) callconv(.c) c_int {
+    const real = real_get_key_scancode orelse return -1;
+    return real(key);
 }
 
-pub fn getCursorPos(win: ?*anyopaque, x: ?*f64, y: ?*f64) callconv(.c) void {
-    const game = mouse.toGame(win, realCursorPos(win));
-    if (x) |p| p.* = game[0];
-    if (y) |p| p.* = game[1];
+pub fn getCursorPos(glfw_window: ?*anyopaque, x: ?*f64, y: ?*f64) callconv(.c) void {
+    const game = mouse.toGame(glfw_window, realCursorPos(glfw_window));
+    if (x) |pointer| pointer.* = game[0];
+    if (y) |pointer| pointer.* = game[1];
 }
 
-pub fn setCursorPos(win: ?*anyopaque, x: f64, y: f64) callconv(.c) void {
+pub fn setCursorPos(glfw_window: ?*anyopaque, x: f64, y: f64) callconv(.c) void {
     if (mouse.isCaptured()) {
         mouse.moved(.{ x, y });
-        if (real_set_cursor_pos) |f| f(win, x, y);
+        if (real_set_cursor_pos) |real| real(glfw_window, x, y);
         return;
     }
-    const off = window.cursorOffset(win);
-    if (real_set_cursor_pos) |f| f(win, x + off[0], y + off[1]);
+    const offset = resolution.cursorOffset(glfw_window);
+    if (real_set_cursor_pos) |real| real(glfw_window, x + offset[0], y + offset[1]);
 }
 
-pub fn setInputMode(win: ?*anyopaque, mode: c_int, value: c_int) callconv(.c) void {
-    if (real_set_input_mode) |f| f(win, mode, value);
+pub fn setInputMode(glfw_window: ?*anyopaque, mode: c_int, value: c_int) callconv(.c) void {
+    if (real_set_input_mode) |real| real(glfw_window, mode, value);
     if (mode != CURSOR) return;
-    mouse.setCaptured(value == CURSOR_DISABLED, realCursorPos(win));
+    mouse.setCaptured(value == CURSOR_DISABLED, realCursorPos(glfw_window));
 }
 
-// skip keybinds
-pub fn send(which: Bind) void {
-    switch (which) {
-        .key => |k| if (game_key_cb) |cb| {
-            cb(game_window, k, 0, PRESS, 0);
-            cb(game_window, k, 0, RELEASE, 0);
+// straight to the game
+pub fn send(target: Bind) void {
+    switch (target) {
+        .key => |key| if (game_key_callback) |callback| {
+            callback(game_window, key, 0, PRESS, 0);
+            callback(game_window, key, 0, RELEASE, 0);
         },
-        .button => |b| if (game_button_cb) |cb| {
-            cb(game_window, b, PRESS, 0);
-            cb(game_window, b, RELEASE, 0);
+        .button => |button| if (game_mouse_button_callback) |callback| {
+            callback(game_window, button, PRESS, 0);
+            callback(game_window, button, RELEASE, 0);
         },
     }
 }
 
-// physically held
-pub fn isHeld(which: Bind) bool {
-    const f, const code = switch (which) {
-        .key => |k| .{ real_get_key, k },
-        .button => |b| .{ real_get_button, b },
+// physically holding whatever it's rebound to
+pub fn isHeld(input: Bind) bool {
+    const real, const code = switch (input) {
+        .key => |key| .{ real_get_key, key },
+        .button => |button| .{ real_get_mouse_button, button },
     };
-    const get = f orelse return false;
+    const get = real orelse return false;
     return get(game_window, code) == PRESS;
 }
 
 // once per frame
 pub fn update() void {
-    while (repeat.next()) |r| keyEvent(game_window, r.key, r.scancode, REPEAT, r.mods);
+    while (repeat.next()) |repeated| keyEvent(game_window, repeated.key, repeated.scancode, REPEAT, repeated.modifiers);
 }
 
-fn keyCallback(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
+// what the game sees when it asks whether an input is held
+fn polled(input: Bind, state: c_int, hidden: bool) c_int {
+    if (hidden or rebinds.isSource(input)) return RELEASE;
+    return if (rebinds.isTarget(input)) PRESS else state;
+}
+
+fn keyCallback(glfw_window: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, modifiers: c_int) callconv(.c) void {
     if (action == REPEAT and repeat.active()) return;
     keymap.track(scancode, action);
-    repeat.track(key, scancode, action, mods);
-    keyEvent(win, key, scancode, action, mods);
+    repeat.track(key, scancode, action, modifiers);
+    keyEvent(glfw_window, key, scancode, action, modifiers);
 }
 
-fn keyEvent(win: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, mods: c_int) void {
-    const used = action == PRESS and keybinds.run(.{ .key = key }, mods);
-    const hidden = held_keys.update(key, action, used);
+fn keyEvent(glfw_window: ?*anyopaque, key: c_int, scancode: c_int, action: c_int, modifiers: c_int) void {
+    const used = action == PRESS and keybinds.run(.{ .key = key }, modifiers);
+    const hidden = hidden_keys.update(key, action, used);
     // a rebound key's text would be the wrong key's
-    hide_chars = hidden or forward(win, .{ .key = key }, scancode, action, mods);
-    if (hide_chars or action == RELEASE) return;
-    if (keymap.char(scancode)) |cp| typed(win, cp, mods);
+    hide_characters = hidden or forward(glfw_window, .{ .key = key }, scancode, action, modifiers);
+    if (hide_characters or action == RELEASE) return;
+    if (keymap.character(scancode)) |codepoint| typed(glfw_window, codepoint, modifiers);
 }
 
-// text from xkb layout
-fn typed(win: ?*anyopaque, codepoint: u32, mods: c_int) void {
-    const m = rebinds.gameMods(mods);
-    if (game_char_mods_cb) |cb| cb(win, codepoint, m);
-    if (m & (bind.MOD_CTRL | bind.MOD_ALT) != 0) return;
-    if (game_char_cb) |cb| cb(win, codepoint);
+// text from the configured layout, in place of the system's
+fn typed(glfw_window: ?*anyopaque, codepoint: u32, modifiers: c_int) void {
+    const game_modifiers = rebinds.gameModifiers(modifiers);
+    if (game_char_mods_callback) |callback| callback(glfw_window, codepoint, game_modifiers);
+    // glfw's plain char callback skips text typed with ctrl or alt
+    if (game_modifiers & (bind.MOD_CTRL | bind.MOD_ALT) != 0) return;
+    if (game_char_callback) |callback| callback(glfw_window, codepoint);
 }
 
-fn buttonCallback(win: ?*anyopaque, button: c_int, action: c_int, mods: c_int) callconv(.c) void {
-    const used = action == PRESS and keybinds.run(.{ .button = button }, mods);
-    if (held_buttons.update(button, action, used)) return;
-    _ = forward(win, .{ .button = button }, 0, action, mods);
+fn mouseButtonCallback(glfw_window: ?*anyopaque, button: c_int, action: c_int, modifiers: c_int) callconv(.c) void {
+    const used = action == PRESS and keybinds.run(.{ .button = button }, modifiers);
+    if (hidden_buttons.update(button, action, used)) return;
+    _ = forward(glfw_window, .{ .button = button }, 0, action, modifiers);
 }
 
-fn charCallback(win: ?*anyopaque, codepoint: c_uint) callconv(.c) void {
-    if (hide_chars or keymap.active()) return;
-    if (game_char_cb) |cb| cb(win, codepoint);
+fn charCallback(glfw_window: ?*anyopaque, codepoint: c_uint) callconv(.c) void {
+    if (hide_characters or keymap.active()) return;
+    if (game_char_callback) |callback| callback(glfw_window, codepoint);
 }
 
-fn charModsCallback(win: ?*anyopaque, codepoint: c_uint, mods: c_int) callconv(.c) void {
-    if (hide_chars or keymap.active()) return;
-    if (game_char_mods_cb) |cb| cb(win, codepoint, rebinds.gameMods(mods));
+fn charModsCallback(glfw_window: ?*anyopaque, codepoint: c_uint, modifiers: c_int) callconv(.c) void {
+    if (hide_characters or keymap.active()) return;
+    if (game_char_mods_callback) |callback| callback(glfw_window, codepoint, rebinds.gameModifiers(modifiers));
 }
 
-// intercepting key sends for rebind functionality
-fn forward(win: ?*anyopaque, source: Bind, scancode: c_int, action: c_int, mods: c_int) bool {
+// true if the input was rebound to something else
+fn forward(glfw_window: ?*anyopaque, source: Bind, scancode: c_int, action: c_int, modifiers: c_int) bool {
     const target = rebinds.route(source, action);
     const rebound = !std.meta.eql(target, source);
-    // scancode belongs to the physical key
-    emit(win, target, if (rebound) 0 else scancode, action, rebinds.gameMods(mods));
+    // the scancode belongs to the physical key
+    emit(glfw_window, target, if (rebound) 0 else scancode, action, rebinds.gameModifiers(modifiers));
     return rebound;
 }
 
-fn emit(win: ?*anyopaque, which: Bind, scancode: c_int, action: c_int, mods: c_int) void {
-    switch (which) {
-        .key => |k| if (game_key_cb) |cb| cb(win, k, scancode, action, mods),
-        // mouse buttons have no repeat rate
-        .button => |b| if (action != REPEAT) if (game_button_cb) |cb| cb(win, b, action, mods),
+fn emit(glfw_window: ?*anyopaque, target: Bind, scancode: c_int, action: c_int, modifiers: c_int) void {
+    switch (target) {
+        .key => |key| if (game_key_callback) |callback| callback(glfw_window, key, scancode, action, modifiers),
+        // mouse buttons don't repeat
+        .button => |button| if (action != REPEAT) if (game_mouse_button_callback) |callback| callback(glfw_window, button, action, modifiers),
     }
 }
 
-fn realCursorPos(win: ?*anyopaque) [2]f64 {
-    var pos: [2]f64 = .{ 0, 0 };
-    if (real_get_cursor_pos) |f| f(win, &pos[0], &pos[1]);
-    return pos;
+fn realCursorPos(glfw_window: ?*anyopaque) [2]f64 {
+    var position: [2]f64 = .{ 0, 0 };
+    if (real_get_cursor_pos) |real| real(glfw_window, &position[0], &position[1]);
+    return position;
 }
 
-fn cursorCallback(win: ?*anyopaque, x: f64, y: f64) callconv(.c) void {
-    const game = mouse.toGame(win, .{ x, y });
-    if (game_cursor_cb) |cb| cb(win, game[0], game[1]);
+fn cursorPosCallback(glfw_window: ?*anyopaque, x: f64, y: f64) callconv(.c) void {
+    const game = mouse.toGame(glfw_window, .{ x, y });
+    if (game_cursor_pos_callback) |callback| callback(glfw_window, game[0], game[1]);
 }

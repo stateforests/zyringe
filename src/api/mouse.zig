@@ -1,6 +1,6 @@
-const std = @import("std");
 const input = @import("../input.zig");
 const modes = @import("../modes.zig");
+const config = @import("../config.zig");
 
 pub const functions = .{
     .{ "locked", locked },
@@ -22,15 +22,16 @@ const speed = struct {
         .{ "reset", reset },
     };
 
-    fn set(n: f64) !void {
-        if (!(n > 0) or !std.math.isFinite(n)) return error.@"expected a number above 0";
-        input.mouse.setSpeed(n);
+    fn set(value: f64) !void {
+        if (!config.isPositive(value)) return error.@"expected a number above 0";
+        input.mouse.setSpeed(value);
     }
 
     fn get() f64 {
         return input.mouse.speed();
     }
 
+    // back to the mode's or config's speed
     fn reset() void {
         input.mouse.setSpeed(modes.mouseSpeed());
     }

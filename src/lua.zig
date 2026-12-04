@@ -1,5 +1,4 @@
 const std = @import("std");
-const main = @import("main.zig");
 const hooks = @import("hooks.zig");
 
 pub const LUA_TNONE = -1;
@@ -12,8 +11,8 @@ pub const LUA_TFUNCTION = 6;
 pub const LUA_REGISTRYINDEX = -10000;
 pub const LUA_GLOBALSINDEX = -10002;
 
-// HACK: loaded at runtime so luajit isn't needed during build, and it's non-fatal if it's missing
-const lib_name = "libluajit-5.1.so.2";
+// loaded at runtime so the build doesn't need luajit and a missing one only disables the config
+const library_name = "libluajit-5.1.so.2";
 
 pub const State = opaque {};
 pub const CFn = *const fn (*State) callconv(.c) c_int;
@@ -38,6 +37,7 @@ pub var lua_remove: *const fn (*State, c_int) callconv(.c) void = undefined;
 pub var lua_pushcclosure: *const fn (*State, CFn, c_int) callconv(.c) void = undefined;
 pub var lua_pushlstring: *const fn (*State, [*]const u8, usize) callconv(.c) void = undefined;
 pub var lua_setfield: *const fn (*State, c_int, [*:0]const u8) callconv(.c) void = undefined;
+pub var lua_settable: *const fn (*State, c_int) callconv(.c) void = undefined;
 pub var lua_createtable: *const fn (*State, c_int, c_int) callconv(.c) void = undefined;
 pub var lua_pushnumber: *const fn (*State, f64) callconv(.c) void = undefined;
 pub var lua_pushboolean: *const fn (*State, c_int) callconv(.c) void = undefined;
@@ -51,108 +51,109 @@ pub var lua_pushvalue: *const fn (*State, c_int) callconv(.c) void = undefined;
 pub var luaL_ref: *const fn (*State, c_int) callconv(.c) c_int = undefined;
 pub var luaL_where: *const fn (*State, c_int) callconv(.c) void = undefined;
 pub var luaL_traceback: *const fn (*State, *State, ?[*:0]const u8, c_int) callconv(.c) void = undefined;
+
 var loaded = false;
 
 pub fn load() !void {
     if (loaded) return;
-    try hooks.loadLibrary(@This(), lib_name, "");
+    try hooks.loadLibrary(@This(), library_name, "");
     loaded = true;
 }
 
-// calls the function under nargs args to log w/ traceback
-pub fn call(l: *State, nargs: c_int, nresults: c_int) bool {
-    const base = lua_gettop(l) - nargs;
-    lua_pushcclosure(l, &traceback, 0);
-    lua_insert(l, base);
-    defer lua_remove(l, base);
-    if (lua_pcall(l, nargs, nresults, base) != 0) {
-        main.log("lua: {s}", .{toString(l, -1)});
-        pop(l, 1);
+// basic function call wrapper for error tracebacks
+pub fn call(state: *State, argument_count: c_int, result_count: c_int) bool {
+    const base = lua_gettop(state) - argument_count;
+    lua_pushcclosure(state, &traceback, 0);
+    lua_insert(state, base);
+    defer lua_remove(state, base);
+    if (lua_pcall(state, argument_count, result_count, base) != 0) {
+        std.log.scoped(.lua).err("{s}", .{toString(state, -1)});
+        pop(state, 1);
         return false;
     }
     return true;
 }
 
-fn traceback(l: *State) callconv(.c) c_int {
-    // lua strings are perma null termed
-    const msg: ?[*:0]const u8 = @ptrCast(lua_tolstring(l, 1, null));
-    luaL_traceback(l, l, msg orelse "error object is not a string", 1);
+fn traceback(state: *State) callconv(.c) c_int {
+    // lua strings always end in a nul
+    const message: ?[*:0]const u8 = @ptrCast(lua_tolstring(state, 1, null));
+    luaL_traceback(state, state, message orelse "error object is not a string", 1);
     return 1;
 }
 
-// allows indexing next to the config file
-pub fn addSearchPath(l: *State, dir: []const u8) void {
-    lua_getfield(l, LUA_GLOBALSINDEX, "package");
-    defer pop(l, 1);
-    lua_getfield(l, -1, "path");
-    var buf: [std.Io.Dir.max_path_bytes * 3]u8 = undefined;
-    const path = std.fmt.bufPrint(&buf, "{s}/?.lua;{s}/?/init.lua;{s}", .{ dir, dir, toString(l, -1) }) catch "";
-    pop(l, 1);
+// lets require find files next to the config
+pub fn addSearchPath(state: *State, directory: []const u8) void {
+    lua_getfield(state, LUA_GLOBALSINDEX, "package");
+    defer pop(state, 1);
+    lua_getfield(state, -1, "path");
+    var buffer: [std.Io.Dir.max_path_bytes * 3]u8 = undefined;
+    const path = std.fmt.bufPrint(&buffer, "{s}/?.lua;{s}/?/init.lua;{s}", .{ directory, directory, toString(state, -1) }) catch "";
+    pop(state, 1);
     if (path.len == 0) return;
-    lua_pushlstring(l, path.ptr, path.len);
-    lua_setfield(l, -2, "path");
+    lua_pushlstring(state, path.ptr, path.len);
+    lua_setfield(state, -2, "path");
 }
 
-pub fn upvalueIndex(i: c_int) c_int {
-    return LUA_GLOBALSINDEX - i;
+pub fn upvalueIndex(index: c_int) c_int {
+    return LUA_GLOBALSINDEX - index;
 }
 
-pub fn pop(l: *State, n: c_int) void {
-    lua_settop(l, -n - 1);
+pub fn pop(state: *State, count: c_int) void {
+    lua_settop(state, -count - 1);
 }
 
-pub fn typeName(l: *State, idx: c_int) []const u8 {
-    return std.mem.span(lua_typename(l, lua_type(l, idx)));
+pub fn typeName(state: *State, index: c_int) []const u8 {
+    return std.mem.span(lua_typename(state, lua_type(state, index)));
 }
 
-pub fn toString(l: *State, idx: c_int) []const u8 {
-    var len: usize = 0;
-    const p = lua_tolstring(l, idx, &len) orelse return "";
-    return p[0..len];
+pub fn toString(state: *State, index: c_int) []const u8 {
+    var length: usize = 0;
+    const pointer = lua_tolstring(state, index, &length) orelse return "";
+    return pointer[0..length];
 }
 
-// zig functions as lua functions
-pub fn wrap(comptime name: [:0]const u8, comptime f: anytype) CFn {
+// wrapper that lets lua call zig functions, checking and converting the arguments and results
+pub fn wrap(comptime name: [:0]const u8, comptime function: anytype) CFn {
     return &struct {
-        fn wrapped(l: *State) callconv(.c) c_int {
-            var args: std.meta.ArgsTuple(@TypeOf(f)) = undefined;
-            inline for (&args, 1..) |*arg, i| {
-                arg.* = check(@TypeOf(arg.*), l, i) orelse
-                    raise(l, "{s}: argument {d} should be {s}, got {s}", .{ name, i, comptime describe(@TypeOf(arg.*)), typeName(l, i) });
+        fn wrapped(state: *State) callconv(.c) c_int {
+            var arguments: std.meta.ArgsTuple(@TypeOf(function)) = undefined;
+            inline for (&arguments, 1..) |*argument, index| {
+                argument.* = check(@TypeOf(argument.*), state, index) orelse
+                    raise(state, "{s}: argument {d} should be {s}, got {s}", .{ name, index, comptime describe(@TypeOf(argument.*)), typeName(state, index) });
             }
-            return push(l, name, @call(.auto, f, args));
+            return push(state, name, @call(.auto, function, arguments));
         }
     }.wrapped;
 }
 
-// null when i =/ type(T)
-fn check(comptime T: type, l: *State, i: c_int) ?T {
-    const t = lua_type(l, i);
+// null when the value at index isn't a T
+fn check(comptime T: type, state: *State, index: c_int) ?T {
+    const value_type = lua_type(state, index);
     switch (@typeInfo(T)) {
-        .optional => |o| {
-            if (t == LUA_TNONE or t == LUA_TNIL) return @as(T, null);
-            return @as(T, check(o.child, l, i) orelse return null);
+        .optional => |optional| {
+            if (value_type == LUA_TNONE or value_type == LUA_TNIL) return @as(T, null);
+            return @as(T, check(optional.child, state, index) orelse return null);
         },
         else => {},
     }
     return switch (T) {
-        f64 => if (t == LUA_TNUMBER) lua_tonumber(l, i) else null,
+        f64 => if (value_type == LUA_TNUMBER) lua_tonumber(state, index) else null,
         c_int => {
-            if (t != LUA_TNUMBER) return null;
-            const v = lua_tonumber(l, i);
-            if (v != @trunc(v) or v < std.math.minInt(c_int) or v > std.math.maxInt(c_int)) return null;
-            return @intFromFloat(v);
+            if (value_type != LUA_TNUMBER) return null;
+            const value = lua_tonumber(state, index);
+            if (value != @trunc(value) or value < std.math.minInt(c_int) or value > std.math.maxInt(c_int)) return null;
+            return @intFromFloat(value);
         },
-        bool => if (t == LUA_TBOOLEAN) lua_toboolean(l, i) != 0 else null,
-        // only valid during call
-        []const u8 => if (t == LUA_TSTRING) toString(l, i) else null,
+        bool => if (value_type == LUA_TBOOLEAN) lua_toboolean(state, index) != 0 else null,
+        // points into lua, only valid until the function returns
+        []const u8 => if (value_type == LUA_TSTRING) toString(state, index) else null,
         else => @compileError("unsupported argument type " ++ @typeName(T)),
     };
 }
 
 fn describe(comptime T: type) []const u8 {
     return switch (@typeInfo(T)) {
-        .optional => |o| comptime describe(o.child) ++ " or nil",
+        .optional => |optional| comptime describe(optional.child) ++ " or nil",
         else => switch (T) {
             f64 => "a number",
             c_int => "a whole number",
@@ -163,44 +164,44 @@ fn describe(comptime T: type) []const u8 {
     };
 }
 
-// for checking how many results were pushed
-fn push(l: *State, comptime name: []const u8, v: anytype) c_int {
-    const T = @TypeOf(v);
+// returns how many values were pushed
+fn push(state: *State, comptime name: []const u8, value: anytype) c_int {
+    const T = @TypeOf(value);
     switch (@typeInfo(T)) {
         .void => return 0,
         .error_union => {
-            const ok = v catch |err| raise(l, "{s}: {s}", .{ name, @errorName(err) });
-            return push(l, name, ok);
+            const unwrapped = value catch |err| raise(state, "{s}: {s}", .{ name, @errorName(err) });
+            return push(state, name, unwrapped);
         },
         .optional => {
-            if (v) |inner| return push(l, name, inner);
-            lua_pushnil(l);
+            if (value) |inner| return push(state, name, inner);
+            lua_pushnil(state);
             return 1;
         },
-        .@"struct" => |s| {
-            if (!s.is_tuple) @compileError("unsupported result type " ++ @typeName(T));
-            inline for (v) |field| _ = push(l, name, field);
-            return s.field_names.len;
+        .@"struct" => |info| {
+            if (!info.is_tuple) @compileError("unsupported result type " ++ @typeName(T));
+            inline for (value) |field| _ = push(state, name, field);
+            return info.field_names.len;
         },
         else => {},
     }
     switch (T) {
-        f64 => lua_pushnumber(l, v),
-        c_int => lua_pushnumber(l, @floatFromInt(v)),
-        bool => lua_pushboolean(l, @intFromBool(v)),
-        []const u8 => lua_pushlstring(l, v.ptr, v.len),
+        f64 => lua_pushnumber(state, value),
+        c_int => lua_pushnumber(state, @floatFromInt(value)),
+        bool => lua_pushboolean(state, @intFromBool(value)),
+        []const u8 => lua_pushlstring(state, value.ptr, value.len),
         else => @compileError("unsupported result type " ++ @typeName(T)),
     }
     return 1;
 }
 
-// unwinds zig frames w/o running defers, so don't hold anything when calling
-pub fn raise(l: *State, comptime fmt: []const u8, args: anytype) noreturn {
-    var buf: [512]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch fmt;
+// unwinds zig frames without running defers, so don't hold anything when calling
+pub fn raise(state: *State, comptime format: []const u8, arguments: anytype) noreturn {
+    var buffer: [512]u8 = undefined;
+    const message = std.fmt.bufPrint(&buffer, format, arguments) catch format;
 
-    luaL_where(l, 1);
-    lua_pushlstring(l, msg.ptr, msg.len);
-    lua_concat(l, 2);
-    lua_error(l);
+    luaL_where(state, 1);
+    lua_pushlstring(state, message.ptr, message.len);
+    lua_concat(state, 2);
+    lua_error(state);
 }
