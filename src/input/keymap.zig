@@ -4,7 +4,6 @@ const config = @import("../config.zig");
 const input = @import("../input.zig");
 const log = std.log.scoped(.keymap);
 
-const KEY_A = 65;
 const XKB_KEY_UP = 0;
 const XKB_KEY_DOWN = 1;
 
@@ -116,13 +115,13 @@ fn rebuild() void {
         };
     }
     if (keycode_offset == null) {
-        keycode_offset = switch (input.getKeyScancode(KEY_A)) {
-            30 => 8,
-            38 => 0,
-            else => {
-                log.err("disabled, can't tell which scancodes glfw uses", .{});
-                return;
-            },
+        const glfw_backend = input.backend() orelse {
+            log.err("disabled, can't tell which scancodes glfw uses", .{});
+            return;
+        };
+        keycode_offset = switch (glfw_backend) {
+            .wayland => 8,
+            .x11 => 0,
         };
     }
     const names: RuleNames = .{ .rules = null, .model = null, .layout = layout.ptr, .variant = null, .options = null };

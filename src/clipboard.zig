@@ -1,5 +1,6 @@
 const std = @import("std");
 const hooks = @import("hooks.zig");
+const input = @import("input.zig");
 const log = std.log.scoped(.clipboard);
 
 const ATOM_ATOM = 4;
@@ -106,6 +107,11 @@ fn release() void {
 }
 
 fn start() bool {
+    // x11 and xwayland already push to the needed endpoints
+    if (input.backend() != .wayland) {
+        log.info("not needed, glfw isn't on wayland", .{});
+        return false;
+    }
     hooks.loadLibrary(xcb, library_name, "xcb_") catch |err| {
         log.err("disabled, {s}", .{@errorName(err)});
         return false;

@@ -131,6 +131,18 @@ pub fn getKeyScancode(key: c_int) callconv(.c) c_int {
     return real(key);
 }
 
+pub const Backend = enum { wayland, x11 };
+
+// glfw's wayland backend gives evdev scancodes, its x11 one gives xkb keycodes, which are 8 higher
+pub fn backend() ?Backend {
+    const KEY_A = 65;
+    return switch (getKeyScancode(KEY_A)) {
+        30 => .wayland,
+        38 => .x11,
+        else => null,
+    };
+}
+
 pub fn getCursorPos(glfw_window: ?*anyopaque, x: ?*f64, y: ?*f64) callconv(.c) void {
     const game = mouse.toGame(glfw_window, realCursorPos(glfw_window));
     if (x) |pointer| pointer.* = game[0];
