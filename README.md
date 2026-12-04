@@ -1,4 +1,7 @@
 # zyringe
+> [!WARNING]
+> This is **not** legal in any speedrunning context (yet). There is still a long way to go before this is allowed to be used.
+
 A Zig overlay for Minecraft speedrunning on Linux.
 Similar to [tuxinjector](https://github.com/uku3lig/tuxinjector), zyringe is loaded into Minecraft with `LD_PRELOAD` and hooks GLFW and OpenGL directly, so it works on both Wayland and X11 with no compositor overhead.
 
