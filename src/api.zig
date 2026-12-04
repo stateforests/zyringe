@@ -11,6 +11,7 @@ const zyringe = struct {
         .{ "mouse", @import("api/mouse.zig") },
         .{ "keys", @import("api/keys.zig") },
         .{ "sys", @import("api/sys.zig") },
+        .{ "game", @import("api/game.zig") },
     };
 };
 

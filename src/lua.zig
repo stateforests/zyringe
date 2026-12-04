@@ -165,7 +165,7 @@ fn describe(comptime T: type) []const u8 {
 }
 
 // returns how many values were pushed
-fn push(state: *State, comptime name: []const u8, value: anytype) c_int {
+pub fn push(state: *State, comptime name: []const u8, value: anytype) c_int {
     const T = @TypeOf(value);
     switch (@typeInfo(T)) {
         .void => return 0,
@@ -182,6 +182,22 @@ fn push(state: *State, comptime name: []const u8, value: anytype) c_int {
             if (!info.is_tuple) @compileError("unsupported result type " ++ @typeName(T));
             inline for (value) |field| _ = push(state, name, field);
             return info.field_names.len;
+        },
+        // by name
+        .@"enum" => {
+            const tag = @tagName(value);
+            lua_pushlstring(state, tag.ptr, tag.len);
+            return 1;
+        },
+        // the active value, nil for a void one
+        .@"union" => switch (value) {
+            inline else => |payload| {
+                if (@TypeOf(payload) == void) {
+                    lua_pushnil(state);
+                    return 1;
+                }
+                return push(state, name, payload);
+            },
         },
         else => {},
     }

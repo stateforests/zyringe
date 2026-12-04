@@ -1,5 +1,6 @@
 const std = @import("std");
 const hooks = @import("hooks.zig");
+const game = @import("game.zig");
 const config = @import("config.zig");
 const modes = @import("modes.zig");
 const events = @import("events.zig");
@@ -113,6 +114,7 @@ fn init() bool {
     // binds have to reach the real framebuffer 0
     if (resolution.real_bind_framebuffer) |real| gl.bindFramebuffer = real;
     config.load();
+    game.start();
     overlay.init();
     log.info("ready", .{});
     return true;

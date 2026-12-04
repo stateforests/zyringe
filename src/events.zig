@@ -3,12 +3,14 @@ const lua = @import("lua.zig");
 const config = @import("config.zig");
 const modes = @import("modes.zig");
 const input = @import("input.zig");
+const game = @import("game.zig");
 
-const Event = enum { mode, lock };
+const Event = enum { mode, lock, state };
 
 var started = false;
 var last_mode: []const u8 = &.{};
 var last_locked = false;
+var last_state: game.State = .{};
 
 pub fn listen(state: *lua.State) callconv(.c) c_int {
     if (lua.lua_type(state, 1) != lua.LUA_TSTRING) lua.raise(state, "zyringe.listen: argument 1 should be an event name, got {s}", .{lua.typeName(state, 1)});
@@ -32,6 +34,7 @@ pub fn update() void {
     if (!started) {
         last_mode = std.heap.c_allocator.dupe(u8, mode) catch return;
         last_locked = locked;
+        last_state = game.state().state;
         started = true;
         return;
     }
@@ -45,6 +48,12 @@ pub fn update() void {
     if (locked != last_locked) {
         last_locked = locked;
         fire(.lock, .{locked});
+    }
+    // intentionally threaded for maximum report speed
+    const snapshot = game.state();
+    if (!std.meta.eql(snapshot.state, last_state)) {
+        last_state = snapshot.state;
+        fire(.state, .{ snapshot.state.screen, snapshot.state.detail, snapshot.changed_at });
     }
 }
 
@@ -86,7 +95,7 @@ fn fire(event: Event, arguments: anytype) void {
     index = 1;
     while (index <= count) : (index += 1) {
         lua.lua_rawgeti(state, -1, index);
-        inline for (arguments) |argument| push(state, argument);
+        inline for (arguments) |argument| _ = lua.push(state, "zyringe.listen", argument);
         _ = lua.call(state, arguments.len, 0);
     }
 }
@@ -101,12 +110,4 @@ fn pushListeners(state: *lua.State, event: Event) void {
     lua.lua_createtable(state, 0, 0);
     lua.lua_pushvalue(state, -1);
     lua.lua_setfield(state, lua.LUA_REGISTRYINDEX, key);
-}
-
-fn push(state: *lua.State, value: anytype) void {
-    switch (@TypeOf(value)) {
-        bool => lua.lua_pushboolean(state, @intFromBool(value)),
-        []const u8 => lua.lua_pushlstring(state, value.ptr, value.len),
-        else => @compileError("unsupported event argument " ++ @typeName(@TypeOf(value))),
-    }
 }
