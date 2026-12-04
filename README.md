@@ -10,7 +10,7 @@ My goal is for zyringe to match the functionality of [waywall](https://github.co
 - **Images and text**, for measuring overlay and (potentially) NBB results
 - **Keybinds**, for changing modes (and more) and **rebinds** for keys/mouse
 
-## Stuff I want to figure out
+## Stuff I plan on doing
 - Native stronghold calculation
     - waywall does this much more effectively by allowing Ninjabrain Bot to be embedded over the window, due to it being a compositor. However, zyringe hooks the game's GLFW directly, so it can only draw inside Minecraft's window. I'll probably do this by either:
         - recreating the Ninjabrain Bot UI in game (or something that looks and functions similarly), with the results taken from the API of the actual calculator, or
@@ -18,6 +18,8 @@ My goal is for zyringe to match the functionality of [waywall](https://github.co
     - Either way, it's going to take me a while, and for now I'm just going to deal with Ninjabrain Bot being on my second monitor until I have more motivation to deal with this specific issue.
 - Non-GLFW remapping and rebinding
     - justin and I had a pretty lengthy discussion in Linuxcord about this, and to me it seems like I would be best off finding a way to effectively apply remaps and custom xkb layouts outside of GLFW injection due to upcoming rule discussions and whatnot. Once again this is something that will take me quite a long time and that I am not prepared to change just yet, but it will probably have to happen for legality's sake in the future.
+- Moving State Output functionality to Hermes
+    - State Output is marked as planned for obsoletion within the year, so this is a pretty trivial change. I don't know why I didn't do this in the first place, but we all make mistakes. I'll probably get to this within the week (date is 4th Dec 2026 as of writing).
 
 ## Requirements
 - LuaJIT (`libluajit-5.1.so.2`)
