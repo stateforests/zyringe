@@ -1,4 +1,5 @@
 const std = @import("std");
+const zstbi = @import("zstbi");
 const gl = @import("gl.zig");
 const font_glyphs = @import("font.zig").glyphs;
 const config = @import("../config.zig");
@@ -52,14 +53,10 @@ const Shader = struct {
 // x, y, u, v
 const Vertex = [4]f32;
 
-extern fn stbi_load(path: [*:0]const u8, width: *c_int, height: *c_int, channels: *c_int, wanted_channels: c_int) ?[*]u8;
-extern fn stbi_image_free(data: ?*anyopaque) void;
-extern fn stbi_failure_reason() ?[*:0]const u8;
-extern fn stbi_set_flip_vertically_on_load(flag: c_int) void;
-
 var images: std.ArrayList(LoadedImage) = .empty;
 var shader: ?Shader = null;
 var font: gl.Texture = .{};
+var zstbi_ready = false;
 
 pub fn init() void {
     shader = createShader() catch |err| {
@@ -215,18 +212,23 @@ fn quad(texture: gl.Texture, source: Rect, target: Rect) [4]Vertex {
 }
 
 fn loadImage(path: [:0]const u8) ?gl.Texture {
-    var width: c_int = 0;
-    var height: c_int = 0;
-    var channels: c_int = 0;
-    // gl textures start at the bottom row
-    stbi_set_flip_vertically_on_load(1);
-    const pixels = stbi_load(path, &width, &height, &channels, 4) orelse {
-        const reason = if (stbi_failure_reason()) |text| std.mem.span(text) else "unknown";
-        log.err("can't load {s}, {s}", .{ path, reason });
+    if (!zstbi_ready) {
+        zstbi.init(std.Io.Threaded.global_single_threaded.io(), std.heap.c_allocator);
+        // gl textures start at the bottom row
+        zstbi.setFlipVerticallyOnLoad(true);
+        zstbi_ready = true;
+    }
+    var image = zstbi.Image.loadFromFile(path, 4) catch {
+        log.err("can't load {s}", .{path});
         return null;
     };
-    defer stbi_image_free(pixels);
-    return createTexture(width, height, pixels, gl.LINEAR);
+    defer image.deinit();
+    // 16 bit images keep the high byte of each channel, in place since the output is never ahead of the input
+    if (image.bytes_per_component == 2) {
+        const wide: [*]const u16 = @ptrCast(@alignCast(image.data.ptr));
+        for (0..image.data.len / 2) |index| image.data[index] = @truncate(wide[index] >> 8);
+    }
+    return createTexture(@intCast(image.width), @intCast(image.height), image.data.ptr, gl.LINEAR);
 }
 
 fn createFont() gl.Texture {

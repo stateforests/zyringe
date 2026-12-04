@@ -18,11 +18,12 @@ pub fn build(b: *std.Build) void {
             .unwind_tables = .async,
         }),
     });
-    lib.root_module.addIncludePath(b.path("vendor"));
-    lib.root_module.addCSourceFiles(.{
-        .files = &.{"vendor/stb_image.c"},
-        // minecraft ships its own stb through lwjgl, keep this one hidden
-        .flags = &.{"-fvisibility=hidden"},
-    });
+    const zstbi = b.dependency("zstbi", .{ .target = target, .optimize = optimize }).module("root");
+    // minecraft ships its own stb through lwjgl, so zyringe's copy stays hidden
+    for (zstbi.link_objects.items) |object| switch (object) {
+        .c_source_file => |file| file.flags = std.mem.concat(b.allocator, []const u8, &.{ file.flags, &.{"-fvisibility=hidden"} }) catch @panic("OOM"),
+        else => {},
+    };
+    lib.root_module.addImport("zstbi", zstbi);
     b.installArtifact(lib);
 }
