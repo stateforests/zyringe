@@ -32,6 +32,7 @@ const Definitions = struct {
 // reads the table config.lua returned, on top of the stack
 pub fn root(allocator: std.mem.Allocator, state: *lua.State, directory: []const u8) Error!config.Config {
     var parser: Parser = .{ .state = state, .allocator = allocator, .directory = directory };
+    try parser.only(&.{ "mirrors", "images", "labels", "input", "modes", "keybinds", "rebinds" }, 0);
     const definitions: Definitions = .{
         .mirrors = try parser.definitions(Mirror, "mirrors", Parser.mirror),
         .images = try parser.definitions(Image, "images", Parser.image),
@@ -77,7 +78,11 @@ const Parser = struct {
         const dot = if (path.len > 0 and field.len > 0) "." else "";
         var buffer: [256]u8 = undefined;
         const message = std.fmt.bufPrint(&buffer, format, arguments) catch format;
-        log.err("{s}{s}{s}: {s}", .{ path, dot, field, message });
+        if (path.len == 0 and field.len == 0) {
+            log.err("{s}", .{message});
+        } else {
+            log.err("{s}{s}{s}: {s}", .{ path, dot, field, message });
+        }
         return error.InvalidConfig;
     }
 
@@ -85,6 +90,36 @@ const Parser = struct {
     fn get(parser: *Parser, comptime key: [:0]const u8) c_int {
         lua.lua_getfield(parser.state, -1, key);
         return lua.lua_type(parser.state, -1);
+    }
+
+    // typos would otherwise be silently ignored. list_length is how many [n] entries are allowed
+    fn only(parser: *Parser, comptime fields: []const []const u8, list_length: usize) Error!void {
+        lua.lua_pushnil(parser.state);
+        while (lua.lua_next(parser.state, -2) != 0) {
+            // drop the value, leaving the key for lua_next
+            lua.pop(parser.state, 1);
+            switch (lua.lua_type(parser.state, -1)) {
+                lua.LUA_TSTRING => {
+                    const name = lua.toString(parser.state, -1);
+                    if (!listed(fields, name)) {
+                        lua.pop(parser.state, 1);
+                        if (fields.len == 0) return parser.fail(name, "lists can't have named entries", .{});
+                        return parser.fail(name, "unknown field", .{});
+                    }
+                },
+                lua.LUA_TNUMBER => {
+                    const index = lua.lua_tonumber(parser.state, -1);
+                    if (!(index >= 1 and index <= @as(f64, @floatFromInt(list_length)) and index == @trunc(index))) {
+                        lua.pop(parser.state, 1);
+                        return parser.fail("", "unexpected list entry [{d}]", .{index});
+                    }
+                },
+                else => {
+                    lua.pop(parser.state, 1);
+                    return parser.fail("", "unexpected entry", .{});
+                },
+            }
+        }
     }
 
     // { name = { ... }, ... }
@@ -116,6 +151,7 @@ const Parser = struct {
         const list = try parser.allocator.alloc(T, lua.lua_objlen(parser.state, -1));
         const old_length = parser.enter("{s}", .{key});
         defer parser.leave(old_length);
+        try parser.only(&.{}, list.len);
         for (list, 0..) |*entry, index| {
             lua.lua_rawgeti(parser.state, -1, @intCast(index + 1));
             defer lua.pop(parser.state, 1);
@@ -166,6 +202,7 @@ const Parser = struct {
     }
 
     fn mode(parser: *Parser, name: []const u8, named: Definitions) Error!config.Mode {
+        try parser.only(&.{ "resolution", "mouse", "mirrors", "images", "labels" }, 0);
         const result: config.Mode = .{
             .name = name,
             .resolution = try parser.size("resolution"),
@@ -181,6 +218,7 @@ const Parser = struct {
     }
 
     fn mirror(parser: *Parser, base: ?Mirror) Error!Mirror {
+        try parser.only(&.{ "source", "target", "recolors", "tolerance" }, @intFromBool(base != null));
         return .{
             .source = try parser.rect("source", if (base) |defaults| defaults.source else null),
             .target = try parser.rect("target", if (base) |defaults| defaults.target else null),
@@ -190,6 +228,7 @@ const Parser = struct {
     }
 
     fn image(parser: *Parser, base: ?Image) Error!Image {
+        try parser.only(&.{ "path", "target" }, @intFromBool(base != null));
         return .{
             .path = try parser.imagePath(if (base) |defaults| defaults.path else null),
             .target = try parser.rect("target", if (base) |defaults| defaults.target else null),
@@ -197,6 +236,7 @@ const Parser = struct {
     }
 
     fn label(parser: *Parser, base: ?Label) Error!Label {
+        try parser.only(&.{ "text", "target", "size", "color" }, @intFromBool(base != null));
         return .{
             .text = try parser.string("text", if (base) |defaults| defaults.text else null),
             .target = try parser.point("target", if (base) |defaults| defaults.target else null),
@@ -212,6 +252,7 @@ const Parser = struct {
         if (value_type != lua.LUA_TTABLE) return parser.fail("input", "expected a table", .{});
         const old_length = parser.enter("input", .{});
         defer parser.leave(old_length);
+        try parser.only(&.{ "mouse", "keys" }, 0);
         return .{ .mouse = .{ .speed = (try parser.mouse()) orelse 1 }, .keys = try parser.keys() };
     }
 
@@ -223,6 +264,7 @@ const Parser = struct {
         if (value_type != lua.LUA_TTABLE) return parser.fail("mouse", "expected a table", .{});
         const old_length = parser.enter("mouse", .{});
         defer parser.leave(old_length);
+        try parser.only(&.{"speed"}, 0);
         return parser.positive("speed");
     }
 
@@ -233,6 +275,7 @@ const Parser = struct {
         if (value_type != lua.LUA_TTABLE) return parser.fail("keys", "expected a table", .{});
         const old_length = parser.enter("keys", .{});
         defer parser.leave(old_length);
+        try parser.only(&.{ "repeat_rate", "repeat_delay", "layout" }, 0);
         const result: config.Keys = .{
             .repeat_rate = try parser.positive("repeat_rate"),
             .repeat_delay = try parser.positive("repeat_delay"),
@@ -252,12 +295,14 @@ const Parser = struct {
         const list = try parser.allocator.alloc(overlay.Recolor, count);
         const old_length = parser.enter("recolors", .{});
         defer parser.leave(old_length);
+        try parser.only(&.{}, count);
         for (list, 0..) |*recolor, index| {
             lua.lua_rawgeti(parser.state, -1, @intCast(index + 1));
             defer lua.pop(parser.state, 1);
             const old_item_length = parser.enter("[{d}]", .{index + 1});
             defer parser.leave(old_item_length);
             if (lua.lua_type(parser.state, -1) != lua.LUA_TTABLE) return parser.fail("", "expected a table", .{});
+            try parser.only(&.{ "from", "to" }, 0);
             recolor.* = .{ .from = try parser.color("from", null), .to = try parser.color("to", null) };
         }
         return list;
@@ -270,6 +315,7 @@ const Parser = struct {
         if (value_type != lua.LUA_TTABLE) return parser.fail(key, "expected {{ x, y, w, h }}", .{});
         const old_length = parser.enter("{s}", .{key});
         defer parser.leave(old_length);
+        try parser.only(&.{ "x", "y", "w", "h" }, 0);
         return .{
             .x = try parser.int("x", null),
             .y = try parser.int("y", null),
@@ -285,6 +331,7 @@ const Parser = struct {
         if (value_type != lua.LUA_TTABLE) return parser.fail(key, "expected {{ x, y }}", .{});
         const old_length = parser.enter("{s}", .{key});
         defer parser.leave(old_length);
+        try parser.only(&.{ "x", "y" }, 0);
         return .{ .x = try parser.int("x", null), .y = try parser.int("y", null) };
     }
 
@@ -296,6 +343,7 @@ const Parser = struct {
         if (value_type != lua.LUA_TTABLE) return parser.fail(key, "expected {{ w, h }}", .{});
         const old_length = parser.enter("{s}", .{key});
         defer parser.leave(old_length);
+        try parser.only(&.{ "w", "h" }, 0);
         const result: Size = .{ .width = try parser.int("w", null), .height = try parser.int("h", null) };
         if (result.width < 1 or result.height < 1 or result.width > max_size or result.height > max_size) {
             return parser.fail("", "expected a size between 1 and {d}", .{max_size});
@@ -422,4 +470,9 @@ fn parseColor(text: []const u8) ?[4]f32 {
     var channels: [4]f32 = undefined;
     for (&channels, 0..) |*channel, index| channel.* = @as(f32, @floatFromInt(rgba >> @intCast(24 - 8 * index) & 0xff)) / 255;
     return channels;
+}
+
+fn listed(names: []const []const u8, name: []const u8) bool {
+    for (names) |listed_name| if (std.mem.eql(u8, listed_name, name)) return true;
+    return false;
 }
